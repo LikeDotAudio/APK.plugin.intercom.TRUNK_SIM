@@ -29,7 +29,7 @@ frame-sim (`PODS/POD.THICK/INTERCOM.Caster/SRC/TRUNK-SIMULATOR/frame-sim`, kept 
 | `trunk_sim/{protocol}/Frame/{frame}/state` | yes | said | **SimFrame** `{wire_version, protocol, frame, site, closed[{input, output}], checked_in_at, applied, rejects}`; erased when the frame leaves |
 | `trunk_sim/{protocol}/Frame/{frame}/ack` | no | said | the applied line |
 | `trunk_sim/{protocol}/Frame/{frame}/reject` | no | said | `reason\|line`: `only via ward-beck`, `only via mqtt`, `no such port` |
-| `trunk_sim/Device/{protocol}/{field}` | no, every `restate_s` | said | the protocol as a device: `name model protocol status caster frames frame_ids closed applied validated rejects waiting checked_in_at last_online`. Panel `Gui/Panels/trunk_sim-<protocol>` (`SRC/gui/trunk_sim/trunk_sim.json`), presence `APK.audio/Discovery/trunk_sim/…` |
+| `trunk_sim/Device/{protocol}/{field}` | no, every `restate_s` | said | the protocol as a device: `name model protocol status caster frames frame_ids closed applied validated rejects waiting checked_in_at last_online`. Panel `Gui/Panels/trunk_sim-<protocol>` (`SRC/gui/trunk_sim/trunk_sim.json`), presence `APK.audio/Discovery/trunksim/trunksim:<protocol>` |
 | `config`, `incoming/{state,detail,api}`, `selftest*`, `telemetry` | as every plugin | said | the runner's; `detail` lists the protocols hosted, `partial` while none |
 
 **Ward-Beck (TCP, `caster`)**, one session per protocol, as frame-sim:
@@ -51,3 +51,4 @@ mosquitto_sub -v -t 'APK.audio/System/Protocols/trunk_sim/#'
 
 - **Voices:** the frames' voices (espeak-ng speech, `voice1`/`voice5` chunks) are not ported. `voice = on` is refused, and `detail` gives the reason.
 - **Standalone CI:** it fails until the next SDK publish carries the `trunk` contract.
+- **Presence protocol is `trunksim`, not the token:** `topics::is_device_id` refuses `_` before the colon, so no plugin with an underscore in its token can hold presence under its own name. That is a contract gap, left until `contracts/` is free.
