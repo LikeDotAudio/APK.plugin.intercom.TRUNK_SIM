@@ -29,8 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub enum Msg {
     /// Host exactly these frames. An empty list ends the thread.
     Host(Vec<FrameInfo>),
-    /// The MQTT twins in one batch from `trunk_sim/{protocol}/Frame/{frame}/line`,
-    /// in order (contracts 0.6.0). Each is validated on its own.
+    /// The MQTT twins of one batch — `trunk_sim/{protocol}/Frames/line` (contracts
+    /// 0.7.0, every frame's in order) or a 0.6.0 `…/Frame/{frame}/line`. Each is
+    /// validated on its own.
     Mqtt(Vec<Line>),
 }
 
@@ -43,13 +44,14 @@ struct Link {
     partial: String,
 }
 
-/// SimFrame state as a COALESCED restate (ROAD-3457). A frame's retained
-/// `…/Frame/{frame}/state` used to be published once per applied line (and
-/// every frame of a protocol on each re-host): ≈3,500 documents a second with
-/// the fader at 60×. Now a change only marks the frame dirty, and a tick every
-/// `state_coalesce_ms` publishes each dirty frame once, with its latest state.
-/// The dirty mark stays until it is flushed, so the final state is never lost:
-/// it goes out at the next tick. Topic and payload are unchanged.
+/// SimFrame state as a COALESCED restate (ROAD-3457, ROAD-3467). A frame's
+/// retained state used to be published once per applied line: ≈3,500
+/// documents a second with the fader at 60×; then once per dirty frame per
+/// tick (≈500/s at a busy hour). Now a change only marks the frame dirty, and
+/// a tick every `state_coalesce_ms` with anything dirty restates the WHOLE
+/// protocol once — `trunk_sim/{protocol}/Frames/state`, every hosted frame's
+/// latest SimFrame (contracts 0.7.0). The dirty mark stays until it is
+/// flushed, so the final state is never lost: it goes out at the next tick.
 #[derive(Debug)]
 pub struct Restate {
     dirty: BTreeSet<String>,
@@ -114,8 +116,11 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
     let mut last_checkin = Instant::now();
     let mut last_restate = Instant::now() - settings.restate;
     let mut restate = Restate::new(settings.state_coalesce, Instant::now());
-    // The acks, batched per frame (contracts 0.6.0, ROAD-3457).
-    let mut acks = Batcher::new(settings.batch, settings.batch_max);
+    // The acks, batched per PROTOCOL: (frame, line) entries on `…/Frames/ack`
+    // (contracts 0.7.0, ROAD-3467).
+    let mut acks: Acks = Batcher::new(settings.batch, settings.batch_max);
+    // Frames whose 0.6.0 per-frame state this thread has erased already.
+    let mut legacy_erased: BTreeSet<String> = BTreeSet::new();
     let caster = settings.caster.clone();
     println!("🎛️  [{TOKEN}] {protocol}: simulator started, caster {caster}");
 
@@ -213,11 +218,23 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                     let hosted = sim.host(&frames);
                     for gone in &hosted.gone {
                         restate.forget(gone);
-                        erase_state(&client, &protocol, gone);
                     }
-                    // Only a new frame, or one whose site moved, has a different SimFrame.
+                    // Only a new frame, or one whose site moved, has a different SimFrame;
+                    // a frame that left changes the protocol document too.
                     for id in &hosted.changed {
                         restate.mark(id);
+                        // A 0.6.0 sim retained `…/Frame/{frame}/state`: erase it once,
+                        // so no stale per-frame document outlives the upgrade.
+                        if legacy_erased.insert(id.clone()) {
+                            erase_state(&client, &protocol, id);
+                        }
+                    }
+                    if !hosted.gone.is_empty() {
+                        if sim.frames.is_empty() {
+                            erase_protocol_state(&client, &protocol);
+                        } else if let Some(any) = sim.frames.keys().next().cloned() {
+                            restate.mark(&any);
+                        }
                     }
                     if let Some(v) = &voice {
                         let ids: Vec<(String, String)> = sim.frames.iter().map(|(id, f)| (id.clone(), f.site.clone())).collect();
@@ -252,12 +269,12 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
 
         // ── the acks whose batch is due (ROAD-3457) ──────────────────────
         for (topic, batch) in acks.due(Instant::now()) {
-            publish_acks(&client, topic, &batch);
+            publish_acks(&client, topic, batch);
         }
 
-        // ── the coalesced SimFrame restate (ROAD-3457) ───────────────────
-        for id in restate.due(Instant::now()) {
-            publish_state(&client, &sim, &id);
+        // ── the coalesced SimFrame restate, the whole protocol (ROAD-3467) ─
+        if !restate.due(Instant::now()).is_empty() {
+            publish_state(&client, &sim);
         }
 
         // ── the periodic check-in, as frame-sim ──────────────────────────
@@ -295,11 +312,9 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
     // The protocol left the roster: the last acks go, then erase what it
     // retained and say it departed.
     for (topic, batch) in acks.drain() {
-        publish_acks(&client, topic, &batch);
+        publish_acks(&client, topic, batch);
     }
-    for id in sim.frames.keys() {
-        erase_state(&client, &protocol, id);
-    }
+    erase_protocol_state(&client, &protocol);
     presence::gone(&sighting(&protocol).device_id());
     if let Some(v) = &voice {
         v.host(&protocol, &[]);
@@ -325,21 +340,25 @@ fn send(writer: &mut TcpStream, lines: &[Line]) -> std::io::Result<()> {
     writer.flush()
 }
 
+/// The ack batches: per protocol topic, `(frame, applied line)` entries.
+pub type Acks = Batcher<(String, String)>;
+
 /// What an outcome says: an applied line is echoed on TCP (speaking as a
-/// crosspoint) and acked into its frame's `…/ack` batch (published when the
-/// batch is due or full); a refused one is reported on `…/reject` at once.
+/// crosspoint) and acked, under its frame, into the protocol's `…/Frames/ack`
+/// batch (published when the batch is due or full); a refused one is reported
+/// on its frame's `…/reject` at once.
 #[allow(clippy::too_many_arguments)]
-fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, acks: &mut Batcher, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
+fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, acks: &mut Acks, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
     let protocol = sim.protocol.clone();
     match out {
         Outcome::Applied { frame } => {
             if let Some(w) = writer {
                 send(w, std::slice::from_ref(line))?;
             }
-            if let Ok((t, _)) = trunk::ack_topic(&protocol, &frame)
-                && let Some((t, full)) = acks.push(&t, line.render(), Instant::now())
+            if let Ok((t, _)) = trunk::protocol_ack_topic(&protocol)
+                && let Some((t, full)) = acks.push(&t, (frame.clone(), line.render()), Instant::now())
             {
-                publish_acks(client, t, &full);
+                publish_acks(client, t, full);
             }
             restate.mark(&frame);
         }
@@ -361,18 +380,32 @@ fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, acks: &
     Ok(())
 }
 
-/// One `…/ack` message: a frame's applied lines, `{"acks": [...]}`.
-fn publish_acks(client: &Client, topic: String, batch: &[String]) {
+/// One `…/Frames/ack` message: the protocol's applied lines, per frame,
+/// `{"acks": {"<frame>": [...]}}`.
+fn publish_acks(client: &Client, topic: String, batch: Vec<(String, String)>) {
     if !batch.is_empty() {
-        let _ = client.try_publish(topic, QoS::AtLeastOnce, false, trunk::render_ack_batch(batch));
+        let _ = client.try_publish(topic, QoS::AtLeastOnce, false, trunk::render_protocol_ack_batch(&trunk::by_frame(batch)));
     }
 }
 
-fn publish_state(client: &Client, sim: &ProtocolSim, frame: &str) {
-    let (Some(doc), Ok((t, r))) = (sim.state_doc(frame), trunk::sim_frame_topic(&sim.protocol, frame)) else { return };
-    let _ = client.try_publish(t, QoS::AtLeastOnce, r, doc.to_string());
+/// The protocol's `…/Frames/state` document: every hosted frame's SimFrame.
+pub fn protocol_state(sim: &ProtocolSim) -> Option<String> {
+    let frames: std::collections::BTreeMap<String, serde_json::Value> = sim.frames.keys().filter_map(|id| sim.state_doc(id).map(|d| (id.clone(), d))).collect();
+    (!frames.is_empty()).then(|| trunk::render_protocol_state(&sim.protocol, &frames))
 }
 
+fn publish_state(client: &Client, sim: &ProtocolSim) {
+    let (Some(doc), Ok((t, r))) = (protocol_state(sim), trunk::protocol_state_topic(&sim.protocol)) else { return };
+    let _ = client.try_publish(t, QoS::AtLeastOnce, r, doc);
+}
+
+fn erase_protocol_state(client: &Client, protocol: &str) {
+    if let Ok((t, _)) = trunk::protocol_state_topic(protocol) {
+        let _ = client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new());
+    }
+}
+
+/// Erase a frame's 0.6.0 `…/Frame/{frame}/state` (read for one release; never written now).
 fn erase_state(client: &Client, protocol: &str, frame: &str) {
     if let Ok((t, _)) = trunk::sim_frame_topic(protocol, frame) {
         let _ = client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new());
@@ -393,9 +426,9 @@ mod tests {
         assert!(device_prefix("dante").unwrap().ends_with("/trunk_sim/Device/dante"));
     }
 
-    /// ROAD-3457 / contracts 0.6.0: N twins arriving in ONE `…/line` batch are
-    /// each validated against their TCP copy and each applied, exactly as N
-    /// single twins were, and their N acks leave as ONE `…/ack` message, in order.
+    /// ROAD-3457 / ROAD-3467: N twins arriving in ONE batch are each validated
+    /// against their TCP copy and each applied, exactly as N single twins were,
+    /// and their N acks leave as ONE `…/Frames/ack` message, under their frame, in order.
     #[test]
     fn a_batch_of_twins_is_validated_line_by_line_and_acked_as_one_batch() {
         use crate::roster::FrameInfo;
@@ -425,7 +458,7 @@ mod tests {
         assert_eq!(twins, lines, "the batch carries every line, in order");
         let (client, _connection) = rumqttc::Client::new(rumqttc::MqttOptions::new("t", "127.0.0.1", 1), 4 * n);
         let t0 = Instant::now();
-        let mut acks = Batcher::new(Duration::from_millis(100), 200);
+        let mut acks: Acks = Batcher::new(Duration::from_millis(100), 200);
         let mut restate = Restate::new(Duration::from_secs(1), t0);
         let mut batch_out = Vec::new();
         for l in &twins {
@@ -440,12 +473,57 @@ mod tests {
         let out = acks.drain();
         assert_eq!(out.len(), 1, "one ack message for {n} applied lines");
         let (topic, batch) = &out[0];
-        assert_eq!(topic, &trunk::ack_topic("dante", "dante-01").unwrap().0);
-        assert_eq!(trunk::parse_ack_batch(&trunk::render_ack_batch(batch)).unwrap(), texts, "one ack per line, in order");
+        assert_eq!(topic, &trunk::protocol_ack_topic("dante").unwrap().0);
+        let back = trunk::parse_protocol_ack_batch(&trunk::render_protocol_ack_batch(&trunk::by_frame(batch.clone()))).unwrap();
+        assert_eq!(back.len(), 1, "every ack under its one frame");
+        assert_eq!(back["dante-01"], texts, "one ack per line, in order");
         // A twin batch holding a check-in and a broken entry: those are skipped, the rest kept.
         let mixed = trunk::render_line_batch(&["HQ,dante-01,CHECKIN,now,OPEN,0 crosspoints,0,dante-01,HQ".into(), "not,a,line".into(), texts[0].clone()]);
         assert_eq!(crate::twins(mixed.as_bytes()).unwrap(), vec![lines[0].clone()]);
         assert!(crate::twins(b"{\"lines\":[]}").is_err());
+    }
+
+    /// ROAD-3467 / contracts 0.7.0: twins for TWO frames arrive in one
+    /// `…/Frames/line` message, each is validated and applied as before, their
+    /// acks leave as ONE `…/Frames/ack` message carrying both frames, and the
+    /// state is ONE `…/Frames/state` document holding every hosted frame.
+    #[test]
+    fn a_protocols_frames_share_one_line_one_ack_and_one_state_message() {
+        use crate::roster::FrameInfo;
+        let frames: Vec<FrameInfo> = ["dante-01", "dante-02", "dante-03"]
+            .iter()
+            .map(|id| FrameInfo { id: id.to_string(), protocol: "dante".into(), site: "HQ".into(), user_ports: 56, casters: 8 })
+            .collect();
+        let mut sim = ProtocolSim::new("dante", Duration::from_secs(3), true);
+        sim.host(&frames);
+        let mk = |f: &str, i: usize| Line::parse(&format!("HQ,{f},U{i:02},A{i},CLOSE,B{i},U{:02},{f},HQ", i + 1)).unwrap();
+        let by: std::collections::BTreeMap<String, Vec<String>> =
+            [("dante-01".to_string(), (0..3).map(|i| mk("dante-01", i).render()).collect()), ("dante-02".to_string(), vec![mk("dante-02", 7).render()])].into();
+        for texts in by.values() {
+            for t in texts {
+                assert_eq!(sim.receive(&Line::parse(t).unwrap(), Path::Tcp), Outcome::Waiting);
+            }
+        }
+        let twins = crate::protocol_twins(trunk::render_protocol_line_batch(&by).as_bytes()).unwrap();
+        assert_eq!(twins.len(), 4, "every frame's twins, from one message");
+        let (client, _connection) = rumqttc::Client::new(rumqttc::MqttOptions::new("t", "127.0.0.1", 1), 16);
+        let mut acks: Acks = Batcher::new(Duration::from_millis(100), 200);
+        let mut restate = Restate::new(Duration::from_secs(1), Instant::now());
+        for l in &twins {
+            let out = sim.receive(l, Path::Mqtt);
+            assert!(matches!(out, Outcome::Applied { .. }), "{out:?}");
+            handle(&client, &mut sim, &mut restate, &mut acks, l, out, None, None).unwrap();
+        }
+        let out = acks.drain();
+        assert_eq!(out.len(), 1, "one ack message for the protocol");
+        let back = trunk::parse_protocol_ack_batch(&trunk::render_protocol_ack_batch(&trunk::by_frame(out[0].1.clone()))).unwrap();
+        assert_eq!(back, by, "each ack under its frame, each frame's in order");
+        let (protocol, states) = trunk::parse_protocol_state(&protocol_state(&sim).unwrap()).unwrap();
+        assert_eq!(protocol, "dante");
+        assert_eq!(states.keys().cloned().collect::<Vec<_>>(), vec!["dante-01", "dante-02", "dante-03"], "every hosted frame, the idle one too");
+        assert_eq!(states["dante-01"], sim.state_doc("dante-01").unwrap(), "each entry is the frame's SimFrame");
+        assert_eq!(states["dante-01"]["closed"].as_array().unwrap().len(), 3);
+        assert!(protocol_state(&ProtocolSim::new("sip", Duration::from_secs(3), true)).is_none(), "nothing hosted: no document (it is erased)");
     }
 
     /// ROAD-3457: N lines applied inside one window are ONE state publish

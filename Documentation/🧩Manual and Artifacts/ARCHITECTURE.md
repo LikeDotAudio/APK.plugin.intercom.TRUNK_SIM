@@ -17,7 +17,7 @@
 
 Token `trunk_sim`; the topic table is in the [README](../../README.md#on-the-bus) and the contract
 `contracts/TRUNK.md`. Frame-sim's private root `trunk-caster/<protocol>/<frame>/…` is gone: the MQTT
-twin is `trunk_sim/{protocol}/Frame/{frame}/line|ack|reject` on the APK broker.
+twin is `trunk_sim/{protocol}/Frames/line|ack` (one batch per protocol, contracts 0.7.0) and `…/Frame/{frame}/reject` on the APK broker.
 
 ## From frame-sim
 

@@ -14,10 +14,11 @@
 //! ```text
 //! heard   trunk/Device/Frame/{frame}                  retained   the roster (protocol, site, ports)
 //!         trunk/incoming/state                         retained   `unavailable` = the caster's will: host nothing
-//!         trunk_sim/{protocol}/Frame/{frame}/line      —          the MQTT twins of Ward-Beck lines, batched (contracts 0.6.0)
+//!         trunk_sim/{protocol}/Frames/line             —          the MQTT twins of Ward-Beck lines, one batch per protocol (contracts 0.7.0)
+//!         trunk_sim/{protocol}/Frame/{frame}/line      —          the same per frame, from a 0.6.0 caster (read for one release)
 //!         trunk/Site/{slug}                            retained   where a site is, for the voices
-//! said    trunk_sim/{protocol}/Frame/{frame}/state     retained   SimFrame (contracts/TRUNK.md), ≤ 1/s per frame
-//!         trunk_sim/{protocol}/Frame/{frame}/ack       —          the applied lines, batched: ≤ batch_ms, ≤ batch_max
+//! said    trunk_sim/{protocol}/Frames/state            retained   every hosted frame's SimFrame (contracts/TRUNK.md), ≤ 1/s per protocol
+//!         trunk_sim/{protocol}/Frames/ack              —          the applied lines per frame, one batch per protocol: ≤ batch_ms, ≤ batch_max
 //!         trunk_sim/{protocol}/Frame/{frame}/reject    —          reason|line
 //!         trunk_sim/Device/{protocol}/{field}          —          the protocol as a device (panel, presence)
 //!         trunk_sim/{protocol}/Frame/{frame}/voice1|5  —          the frames' voices ([`voice`], own broker session)
@@ -228,15 +229,27 @@ pub fn detail(settings: &Settings, hosted: &BTreeMap<String, usize>, caster_up: 
     d
 }
 
-/// The twins in one `…/line` payload, in order: a check-in or a line that does
-/// not parse is skipped (as a bad TCP line is), the rest each validated on their own.
-pub fn twins(payload: &[u8]) -> Result<Vec<apkaudio_contracts::trunk::Line>, String> {
-    let texts = apkaudio_contracts::trunk::parse_line_batch(&String::from_utf8_lossy(payload))?;
-    Ok(texts
+fn lines_of(texts: &[String]) -> Vec<apkaudio_contracts::trunk::Line> {
+    texts
         .iter()
         .filter_map(|t| apkaudio_contracts::trunk::Line::parse(t).ok())
         .filter(|l| !l.is_checkin())
-        .collect())
+        .collect()
+}
+
+/// The twins in one 0.6.0 `…/Frame/{frame}/line` payload, in order: a check-in
+/// or a line that does not parse is skipped (as a bad TCP line is), the rest
+/// each validated on their own.
+pub fn twins(payload: &[u8]) -> Result<Vec<apkaudio_contracts::trunk::Line>, String> {
+    Ok(lines_of(&apkaudio_contracts::trunk::parse_line_batch(&String::from_utf8_lossy(payload))?))
+}
+
+/// The twins in one `…/Frames/line` payload (contracts 0.7.0): every frame's,
+/// each frame's in order, with the same skips. Each line names its own frames,
+/// so the order across frames does not matter to validation.
+pub fn protocol_twins(payload: &[u8]) -> Result<Vec<apkaudio_contracts::trunk::Line>, String> {
+    let by = apkaudio_contracts::trunk::parse_protocol_line_batch(&String::from_utf8_lossy(payload))?;
+    Ok(by.values().flat_map(|texts| lines_of(texts)).collect())
 }
 
 fn host_name() -> String {
@@ -291,10 +304,16 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
         .to(mqtt_host, mqtt_port)
         .keep_alive(Duration::from_secs(30))
         .capacity(1024)
+        // A protocol's batch (≤ 500 lines) and its whole state document run past
+        // rumqttc's 10 KiB ceiling, which would kill the session (ROAD-3467).
+        .max_packet(1 << 20)
         .connect();
 
     let frame_filter = roster::frame_filter();
-    let line_filter = format!("{}/+/Frame/+/line", apkaudio_contracts::topics::protocols(TOKEN, &[]).unwrap_or_default());
+    let sim_root = apkaudio_contracts::topics::protocols(TOKEN, &[]).unwrap_or_default();
+    // The protocol batches (0.7.0) and, for one release, a 0.6.0 caster's per-frame ones.
+    let line_filter = format!("{sim_root}/+/{}/line", apkaudio_contracts::trunk::PROTOCOL_LEVEL);
+    let legacy_line_filter = format!("{sim_root}/+/Frame/+/line");
     let caster_state = apkaudio_contracts::baremetal_io::module_incoming(apkaudio_contracts::trunk::TOKEN, "state")
         .map(|(t, _)| t)
         .unwrap_or_default();
@@ -314,7 +333,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
     }));
     {
         let (shared, client, settings, host) = (shared.clone(), client.clone(), settings.clone(), host.clone());
-        let (frame_filter, line_filter, caster_state) = (frame_filter.clone(), line_filter.clone(), caster_state.clone());
+        let (frame_filter, line_filter, legacy_line_filter, caster_state) = (frame_filter.clone(), line_filter.clone(), legacy_line_filter.clone(), caster_state.clone());
         let (site_filter, site_prefix, voice) = (site_filter.clone(), site_prefix.clone(), voice.clone());
         std::thread::spawn(move || {
             let mut backoff = apkaudio_contracts::broker_backoff::Backoff::new();
@@ -326,8 +345,8 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                 };
                 match event {
                     Event::Incoming(Packet::ConnAck(_)) => {
-                        let wanted = [&frame_filter, &line_filter, &caster_state, &site_filter];
-                        for f in wanted.into_iter().take(if voice.is_some() { 4 } else { 3 }) {
+                        let wanted = [&frame_filter, &line_filter, &legacy_line_filter, &caster_state, &site_filter];
+                        for f in wanted.into_iter().take(if voice.is_some() { 5 } else { 4 }) {
                             let _ = client.try_subscribe(f.clone(), QoS::AtLeastOnce);
                         }
                     }
@@ -346,14 +365,19 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                                 s.caster_up = up;
                                 reconcile(&mut s, &settings, &client, &host);
                             }
-                        } else if let Some((protocol, frame, leaf)) = apkaudio_contracts::trunk::parse_sim_topic(&p.topic)
-                            && leaf == "line"
-                        {
-                            // A batch of twins (contracts 0.6.0): every line in it, in order.
-                            let lines = match twins(&p.payload) {
+                        } else if let Some((protocol, from, lines)) = match apkaudio_contracts::trunk::parse_sim_protocol_topic(&p.topic) {
+                            // A protocol's batch of twins (contracts 0.7.0): every frame's, in order.
+                            Some((protocol, leaf)) if leaf == "line" => Some((protocol, "Frames".to_string(), protocol_twins(&p.payload))),
+                            Some(_) => None,
+                            // A 0.6.0 caster's per-frame batch, read for one release.
+                            None => apkaudio_contracts::trunk::parse_sim_topic(&p.topic)
+                                .filter(|(_, _, leaf)| leaf == "line")
+                                .map(|(protocol, frame, _)| (protocol, frame, twins(&p.payload))),
+                        } {
+                            let lines = match lines {
                                 Ok(lines) => lines,
                                 Err(why) => {
-                                    eprintln!("⚠️  [{TOKEN}] {protocol}/{frame}: line batch refused ({why})");
+                                    eprintln!("⚠️  [{TOKEN}] {protocol}/{from}: line batch refused ({why})");
                                     continue;
                                 }
                             };
