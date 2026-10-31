@@ -15,10 +15,12 @@
 //! heard   trunk/Device/Frame/{frame}                  retained   the roster (protocol, site, ports)
 //!         trunk/incoming/state                         retained   `unavailable` = the caster's will: host nothing
 //!         trunk_sim/{protocol}/Frame/{frame}/line      —          the MQTT twin of a Ward-Beck line
+//!         trunk/Site/{slug}                            retained   where a site is, for the voices
 //! said    trunk_sim/{protocol}/Frame/{frame}/state     retained   SimFrame (contracts/TRUNK.md)
 //!         trunk_sim/{protocol}/Frame/{frame}/ack       —          the applied line
 //!         trunk_sim/{protocol}/Frame/{frame}/reject    —          reason|line
 //!         trunk_sim/Device/{protocol}/{field}          —          the protocol as a device (panel, presence)
+//!         trunk_sim/{protocol}/Frame/{frame}/voice1|5  —          the frames' voices ([`voice`], own broker session)
 //! wire    TCP to the caster's Ward-Beck port (caster), one session per protocol
 //! ```
 
@@ -26,6 +28,9 @@ pub mod roster;
 pub mod self_test;
 pub mod sim;
 pub mod validate;
+pub mod voice;
+pub mod voice_wire;
+pub mod places;
 pub mod worker;
 
 use roster::{Roster, Wanted, frame_of_topic, parse_frame};
@@ -52,6 +57,7 @@ pub struct Settings {
     pub double_validate: bool,
     pub restate: Duration,
     pub voice: bool,
+    pub voice_settings: voice::VoiceSettings,
 }
 
 /// Keys of `[trunk_sim]` this parser does not own: the runner's.
@@ -90,6 +96,14 @@ impl Settings {
                 v => Err(format!("{k} = {v} is not on/off")),
             }
         };
+        let frac = |k: &str| -> Result<f64, String> {
+            let v = get(k)?;
+            let f = v.parse::<f64>().map_err(|_| format!("{k} = {v} is not a number"))?;
+            if !(0.0..=0.9).contains(&f) {
+                return Err(format!("{k} = {v} is outside 0–0.9"));
+            }
+            Ok(f)
+        };
         let s = Settings {
             protocols: Wanted::parse(&get("protocols")?)?,
             max_frames: num("max_frames")? as usize,
@@ -99,7 +113,23 @@ impl Settings {
             double_validate: flag("double_validate")?,
             restate: Duration::from_secs(num("restate_s")?),
             voice: flag("voice")?,
+            voice_settings: voice::VoiceSettings {
+                faults: frac("voice_faults")?,
+                pace: {
+                    let v = get("voice_pace")?;
+                    let p = v.parse::<f64>().map_err(|_| format!("voice_pace = {v} is not a number"))?;
+                    if !(0.0..=10.0).contains(&p) {
+                        return Err(format!("voice_pace = {v} is outside 0–10"));
+                    }
+                    p
+                },
+                gap: Duration::from_millis(num("voice_gap_ms")?),
+                synth_parallel: num("voice_synth_parallel")? as usize,
+            },
         };
+        if s.voice_settings.synth_parallel == 0 {
+            return Err("voice_synth_parallel must be above 0".into());
+        }
         if s.checkin.is_zero() || s.restate.is_zero() || s.validate.is_zero() {
             return Err("checkin_s, restate_s and validate_ms must be above 0".into());
         }
@@ -120,6 +150,15 @@ impl Settings {
         {
             s.protocols = Wanted::parse(&v)?;
         }
+        if let Ok(v) = std::env::var("APK_TRUNK_SIM_VOICE")
+            && !v.trim().is_empty()
+        {
+            s.voice = match v.trim() {
+                "on" | "true" | "yes" => true,
+                "off" | "false" | "no" => false,
+                other => return Err(format!("APK_TRUNK_SIM_VOICE = {other} is not on/off")),
+            };
+        }
         if let Ok(v) = std::env::var("APK_TRUNK_CASTER_WB")
             && !v.trim().is_empty()
         {
@@ -129,10 +168,23 @@ impl Settings {
     }
 }
 
-const KEYS: [&str; 8] = ["protocols", "max_frames", "caster", "checkin_s", "validate_ms", "double_validate", "restate_s", "voice"];
+const KEYS: [&str; 12] = [
+    "protocols",
+    "max_frames",
+    "caster",
+    "checkin_s",
+    "validate_ms",
+    "double_validate",
+    "restate_s",
+    "voice",
+    "voice_faults",
+    "voice_pace",
+    "voice_gap_ms",
+    "voice_synth_parallel",
+];
 
 /// What this container says about itself on `incoming/detail`.
-pub fn detail(settings: &Settings, hosted: &BTreeMap<String, usize>, caster_up: bool) -> String {
+pub fn detail(settings: &Settings, hosted: &BTreeMap<String, usize>, caster_up: bool, voice: Option<&voice::Voice>) -> String {
     let mut d = if !caster_up {
         "the caster is unavailable (its last will): hosting nothing".to_string()
     } else if hosted.is_empty() {
@@ -142,8 +194,22 @@ pub fn detail(settings: &Settings, hosted: &BTreeMap<String, usize>, caster_up: 
         format!("simulating {} protocols, Ward-Beck to {}: {}", hosted.len(), settings.caster, list.join(", "))
     };
     d.push_str(if settings.double_validate { "; lines double validated (TCP + MQTT)" } else { "; TCP lines apply alone" });
-    if settings.voice {
-        d.push_str("; voice = on refused: the frames' voices (espeak-ng) are not ported yet");
+    match voice {
+        Some(v) => {
+            use std::sync::atomic::Ordering::Relaxed;
+            let (frames, talking) = v.talking();
+            let st = v.stats();
+            d.push_str(&format!(
+                "; voices on ({}): {talking} of {frames} frames talking, {} sayings, {} chunks / {} kB sent, {} dropped, {} damaged",
+                if v.espeak() { "espeak-ng" } else { "espeak-ng missing: tones" },
+                st.sayings.load(Relaxed),
+                st.chunks.load(Relaxed),
+                st.bytes.load(Relaxed) / 1000,
+                st.dropped.load(Relaxed),
+                st.damaged.load(Relaxed),
+            ));
+        }
+        None => d.push_str("; voices off (voice = off)"),
     }
     d
 }
@@ -161,6 +227,7 @@ struct Shared {
     caster_up: bool,
     workers: BTreeMap<String, Sender<worker::Msg>>,
     hosted: BTreeMap<String, usize>,
+    voice: Option<voice::Voice>,
 }
 
 /// Bring the threads in line with the roster: start a simulator for each new
@@ -176,8 +243,8 @@ fn reconcile(shared: &mut Shared, settings: &Settings, client: &rumqttc::Client,
     for (p, frames) in &hosted {
         let tx = shared.workers.entry(p.clone()).or_insert_with(|| {
             let (tx, rx) = channel();
-            let (p, client, settings, host) = (p.clone(), client.clone(), settings.clone(), host.to_string());
-            std::thread::spawn(move || worker::run(p, rx, client, settings, host));
+            let (p, client, settings, host, voice) = (p.clone(), client.clone(), settings.clone(), host.to_string(), shared.voice.clone());
+            std::thread::spawn(move || worker::run(p, rx, client, settings, host, voice));
             tx
         });
         let _ = tx.send(worker::Msg::Host(frames.clone()));
@@ -207,10 +274,23 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
         .map(|(t, _)| t)
         .unwrap_or_default();
 
-    let shared = Arc::new(Mutex::new(Shared { roster: Roster::default(), caster_up: true, workers: BTreeMap::new(), hosted: BTreeMap::new() }));
+    // The voices: their own broker session, so a chunk never queues behind a line.
+    let voice = settings.voice.then(|| voice::Voice::start(settings.voice_settings.clone(), mqtt_host, mqtt_port, &host));
+    // `trunk/Site/+`. The builder refuses a wildcard segment, so the filter is
+    // the built prefix plus `+` (an empty filter is a malformed SUBSCRIBE).
+    let site_prefix = format!("{}/", apkaudio_contracts::topics::protocols(apkaudio_contracts::trunk::TOKEN, &["Site"]).unwrap_or_default());
+    let site_filter = format!("{site_prefix}+");
+    let shared = Arc::new(Mutex::new(Shared {
+        roster: Roster::default(),
+        caster_up: true,
+        workers: BTreeMap::new(),
+        hosted: BTreeMap::new(),
+        voice: voice.clone(),
+    }));
     {
         let (shared, client, settings, host) = (shared.clone(), client.clone(), settings.clone(), host.clone());
         let (frame_filter, line_filter, caster_state) = (frame_filter.clone(), line_filter.clone(), caster_state.clone());
+        let (site_filter, site_prefix, voice) = (site_filter.clone(), site_prefix.clone(), voice.clone());
         std::thread::spawn(move || {
             let mut backoff = apkaudio_contracts::broker_backoff::Backoff::new();
             for event in connection.iter() {
@@ -221,12 +301,15 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                 };
                 match event {
                     Event::Incoming(Packet::ConnAck(_)) => {
-                        for f in [&frame_filter, &line_filter, &caster_state] {
+                        let wanted = [&frame_filter, &line_filter, &caster_state, &site_filter];
+                        for f in wanted.into_iter().take(if voice.is_some() { 4 } else { 3 }) {
                             let _ = client.try_subscribe(f.clone(), QoS::AtLeastOnce);
                         }
                     }
                     Event::Incoming(Packet::Publish(p)) => {
-                        if let Some(id) = frame_of_topic(&p.topic) {
+                        if let (Some(v), Some(slug)) = (&voice, p.topic.strip_prefix(site_prefix.as_str())) {
+                            v.set_site(slug, &p.payload);
+                        } else if let Some(id) = frame_of_topic(&p.topic) {
                             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
                             s.roster.set(&id, parse_frame(&p.payload));
                             reconcile(&mut s, &settings, &client, &host);
@@ -262,7 +345,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
             let s = shared.lock().unwrap_or_else(|e| e.into_inner());
             (s.hosted.clone(), s.caster_up)
         };
-        let d = detail(&settings, &hosted, up);
+        let d = detail(&settings, &hosted, up, voice.as_ref());
         if d != said || hosted.is_empty() {
             let report = if hosted.is_empty() {
                 apkaudio_contracts::agent_state::AgentReport::partial(TOKEN, &d)
@@ -290,7 +373,9 @@ mod tests {
         assert_eq!(s.protocols, Wanted::All);
         assert_eq!(s.caster, "127.0.0.1:7879");
         assert_eq!(s.validate, Duration::from_millis(3000));
-        assert!(s.double_validate && !s.voice);
+        assert!(s.double_validate);
+        assert_eq!(s.voice_settings.gap, Duration::from_millis(600));
+        assert!((s.voice_settings.faults - 0.05).abs() < 1e-9);
     }
 
     #[test]
@@ -299,8 +384,12 @@ mod tests {
         assert!(Settings::from_ini(&base).unwrap_err().contains("checkin_s"));
         let base = CONFIG_INI.replace("caster = 127.0.0.1:7879", "caster = nowhere");
         assert!(Settings::from_ini(&base).unwrap_err().contains("caster"));
-        let base = CONFIG_INI.replace("voice = off", "voice = off\nmystery = 1");
+        let base = CONFIG_INI.replace("voice_gap_ms = 600", "voice_gap_ms = 600\nmystery = 1");
         assert!(Settings::from_ini(&base).unwrap_err().contains("mystery"));
+        let base = CONFIG_INI.replace("voice_faults = 0.05", "voice_faults = 2");
+        assert!(Settings::from_ini(&base).unwrap_err().contains("voice_faults"));
+        let base = CONFIG_INI.replace("voice_synth_parallel = 4", "voice_synth_parallel = 0");
+        assert!(Settings::from_ini(&base).unwrap_err().contains("voice_synth_parallel"));
         let base = CONFIG_INI.replace("restate_s = 10\n", "");
         assert!(Settings::from_ini(&base).unwrap_err().contains("restate_s"));
     }
@@ -315,9 +404,23 @@ mod tests {
     fn detail_says_what_is_hosted_and_what_is_refused() {
         let mut s = Settings::from_ini(CONFIG_INI).unwrap();
         let hosted: BTreeMap<String, usize> = [("dante".to_string(), 10), ("sip".to_string(), 10)].into();
-        assert!(detail(&s, &hosted, true).contains("simulating 2 protocols"));
-        assert!(detail(&s, &BTreeMap::new(), false).contains("unavailable"));
+        assert!(detail(&s, &hosted, true, None).contains("simulating 2 protocols"));
+        assert!(detail(&s, &BTreeMap::new(), false, None).contains("unavailable"));
+        assert!(detail(&s, &hosted, true, None).contains("voices off"));
         s.voice = true;
-        assert!(detail(&s, &hosted, true).contains("not ported"));
+        let v = voice::Voice::offline(s.voice_settings.clone(), "h");
+        assert!(detail(&s, &hosted, true, Some(&v)).contains("voices on"));
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    /// The subscription filters the agent builds are never empty (an empty
+    /// SUBSCRIBE is a malformed packet: the broker drops the whole session).
+    #[test]
+    fn the_site_filter_is_a_real_wildcard() {
+        let prefix = format!("{}/", apkaudio_contracts::topics::protocols(apkaudio_contracts::trunk::TOKEN, &["Site"]).unwrap());
+        assert_eq!(format!("{prefix}+"), "APK.audio/System/Protocols/trunk/Site/+");
+        assert!(apkaudio_contracts::topics::protocols(apkaudio_contracts::trunk::TOKEN, &["Site", "+"]).is_err(), "the builder still refuses `+`");
     }
 }

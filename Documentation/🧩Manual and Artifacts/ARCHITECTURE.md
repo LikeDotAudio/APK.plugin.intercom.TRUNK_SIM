@@ -27,4 +27,4 @@ twin is `trunk_sim/{protocol}/Frame/{frame}/line|ack|reject` on the APK broker.
 | frames learned from the caster's CHECKIN replies to `<protocol>-*` | frames from the retained documents (port counts included); the announce is still sent, the caster's CHECKIN still names a frame's site |
 | `SIM_*` environment | `config.ini` `[trunk_sim]`, `APK_TRUNK_SIM_PROTOCOLS` / `APK_TRUNK_CASTER_WB` over it |
 | state only in TCP check-ins | also a retained SimFrame per frame |
-| voices (espeak-ng) | not ported; `voice = on` refused in `detail` |
+| voices (espeak-ng), one thread per cut, sites from `GET /api/sites`, on by default | `voice.rs`: one thread per frame sends both cuts merged by due time; sites from retained `trunk/Site/+`; `voice_synth_parallel` espeak-ng at once; the chunk codec is the caster's `sdk/voice.rs` copied (`voice_wire.rs`); off by default (17.4 MB/s measured on the shared broker) |

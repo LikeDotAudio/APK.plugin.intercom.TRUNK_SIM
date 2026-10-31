@@ -43,5 +43,6 @@ services:
       # Laid over SRC/config.ini only when set.
       APK_TRUNK_SIM_PROTOCOLS: ${APK_TRUNK_SIM_PROTOCOLS:-}   # * or dante,sip,…
       APK_TRUNK_CASTER_WB: ${APK_TRUNK_CASTER_WB:-}           # host:port of the caster's Ward-Beck port
+      APK_TRUNK_SIM_VOICE: ${APK_TRUNK_SIM_VOICE:-}           # on/off: the frames' voices (17.4 MB/s measured; README)
     command: ["apk-trunk_sim"]
     profiles: [intercom]

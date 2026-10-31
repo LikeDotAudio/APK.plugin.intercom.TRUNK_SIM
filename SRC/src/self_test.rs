@@ -78,8 +78,51 @@ pub fn self_test(depth: Depth) -> Report {
         "a retained Frame document names a protocol this container would host",
         roster_from_frames(),
     ));
+    report.record(Check::from_result(
+        "a_voice_cut_reassembles",
+        Depth::Own,
+        "a saying cut into 1 s and 5 s chunks, one of each damaged, comes back whole (the caster's reassembler)",
+        voice_round_trip(),
+    ));
+    report.record(Check::from_result(
+        "espeak_ng_speaks",
+        Depth::Device,
+        "espeak-ng in this image turns a sentence into speech at the voice rate (else the voices are tones)",
+        espeak_speaks(),
+    ));
 
     report
+}
+
+fn voice_round_trip() -> Result<(), String> {
+    use crate::voice::{schedule, tones};
+    use crate::voice_wire::Reassembler;
+    let pcm = tones("this is frame dante 01");
+    let mut r = Reassembler::new(std::time::Duration::from_millis(0));
+    for (_, cut, mut c) in schedule("ident-0", "ident", "self test", &pcm, 1.0) {
+        if cut == 1 && c.index == 0 {
+            c.pcm[0] ^= 0x2A5;
+        }
+        r.offer("dante-01", &c.encode());
+    }
+    let got = r.ready();
+    match got.first() {
+        Some(a) if a.pcm == pcm && a.lost == 0 => Ok(()),
+        Some(a) => Err(format!("reassembled {} of {} samples, {} s lost", a.pcm.len(), pcm.len(), a.lost)),
+        None => Err("nothing reassembled".into()),
+    }
+}
+
+fn espeak_speaks() -> Result<(), String> {
+    if !crate::voice::espeak_ok() {
+        return Err("espeak-ng is not in this image".into());
+    }
+    let pcm = crate::voice::speak("en-us", "self test");
+    // tones() gives exactly 1/12 s per character; speech does not.
+    if pcm.is_empty() || pcm.len() == crate::voice::tones("self test").len() {
+        return Err("espeak-ng gave no speech".into());
+    }
+    Ok(())
 }
 
 fn double_validation() -> Result<(), String> {

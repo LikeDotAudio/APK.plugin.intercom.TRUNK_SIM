@@ -11,6 +11,7 @@
 use crate::roster::FrameInfo;
 use crate::sim::{Outcome, ProtocolSim};
 use crate::validate::Path;
+use crate::voice::Voice;
 use crate::{Settings, TOKEN};
 
 use apk_plugin_runner::presence;
@@ -63,7 +64,7 @@ fn when(host: &str) -> String {
     format!("{s} @{host}")
 }
 
-pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Settings, host: String) {
+pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Settings, host: String, voice: Option<Voice>) {
     let mut sim = ProtocolSim::new(&protocol, settings.validate, settings.double_validate);
     let mut link: Option<Link> = None;
     let mut next_try = Instant::now();
@@ -86,6 +87,10 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                         lines.extend(sim.checkin_lines(id, &when(&host)));
                     }
                     if send(&mut l.writer, &lines).is_ok() {
+                        // A new session: the caster resends what is live.
+                        if let Some(v) = &voice {
+                            v.reset_calls(&protocol);
+                        }
                         println!("🔗 [{TOKEN}] {protocol}: connected to {caster}, {} frames checked in", ids.len());
                         link = Some(l);
                         last_checkin = Instant::now();
@@ -120,7 +125,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                             Ok(line) if line.is_checkin() => sim.adopt_checkin(&line),
                             Ok(line) => {
                                 let out = sim.receive(&line, Path::Tcp);
-                                if handle(&client, &mut sim, &line, out, Some(&mut l.writer)).is_err() {
+                                if handle(&client, &mut sim, &line, out, Some(&mut l.writer), voice.as_ref()).is_err() {
                                     lost = true;
                                     break;
                                 }
@@ -166,11 +171,15 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                     for f in &frames {
                         publish_state(&client, &sim, &f.id);
                     }
+                    if let Some(v) = &voice {
+                        let ids: Vec<(String, String)> = sim.frames.iter().map(|(id, f)| (id.clone(), f.site.clone())).collect();
+                        v.host(&protocol, &ids);
+                    }
                 }
                 Ok(Msg::Mqtt(line)) => {
                     let out = sim.receive(&line, Path::Mqtt);
                     let writer = link.as_mut().map(|l| &mut l.writer);
-                    if handle(&client, &mut sim, &line, out, writer).is_err() {
+                    if handle(&client, &mut sim, &line, out, writer, voice.as_ref()).is_err() {
                         link = None;
                     }
                 }
@@ -228,6 +237,9 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
         erase_state(&client, &protocol, id);
     }
     presence::gone(&sighting(&protocol).device_id());
+    if let Some(v) = &voice {
+        v.host(&protocol, &[]);
+    }
     println!("⏹️  [{TOKEN}] {protocol}: no frames to host; simulator stopped");
 }
 
@@ -251,7 +263,7 @@ fn send(writer: &mut TcpStream, lines: &[Line]) -> std::io::Result<()> {
 
 /// What an outcome says: an applied line is echoed on TCP (speaking as a
 /// crosspoint) and acked on `…/ack`; a refused one is reported on `…/reject`.
-fn handle(client: &Client, sim: &mut ProtocolSim, line: &Line, out: Outcome, writer: Option<&mut TcpStream>) -> std::io::Result<()> {
+fn handle(client: &Client, sim: &mut ProtocolSim, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
     let protocol = sim.protocol.clone();
     match out {
         Outcome::Applied { frame } => {
@@ -269,7 +281,14 @@ fn handle(client: &Client, sim: &mut ProtocolSim, line: &Line, out: Outcome, wri
             }
             publish_state(client, sim, &frame);
         }
-        Outcome::Ignored | Outcome::Waiting | Outcome::Noted => {}
+        // An end-to-end line through a frame of ours: its voice starts (CLOSE)
+        // or stops (OPEN) saying the connection.
+        Outcome::Noted => {
+            if let Some(v) = voice {
+                v.on_line(line);
+            }
+        }
+        Outcome::Ignored | Outcome::Waiting => {}
     }
     Ok(())
 }

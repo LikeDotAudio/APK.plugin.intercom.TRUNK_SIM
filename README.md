@@ -10,12 +10,12 @@ frame-sim (`PODS/POD.THICK/INTERCOM.Caster/SRC/TRUNK-SIMULATOR/frame-sim`, kept 
 | | |
 |---|---|
 | **Recipe** | `Docker/docker-compose.yml` — no Dockerfile: it runs a binary from the shared plugin image built by `PODS/POD.THICK/DISCOVERY.Engine/Docker/Dockerfile`, extending `plugin-host` in `DISCOVERY.Engine/Docker/plugin-base.yml` |
-| **Source** | `SRC/` — crate `apkaudio-trunk_sim`, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.TRUNK_SIM`) that also builds from this repository alone; bin `apk-trunk_sim` (`apk_plugin_runner::main!(token = "trunk_sim", lib = apkaudio_trunk_sim, run = [run_trunk_sim_agent], panels = [trunk_sim])`). Modules: `roster.rs` (which frames, off the bus), `sim.rs` (one protocol's matrices), `validate.rs` (double validation), `worker.rs` (one protocol's thread and Ward-Beck session) |
+| **Source** | `SRC/` — crate `apkaudio-trunk_sim`, a member of the `DISCOVERY.Engine/SRC` workspace (as `members/PLUGIN.TRUNK_SIM`) that also builds from this repository alone; bin `apk-trunk_sim` (`apk_plugin_runner::main!(token = "trunk_sim", lib = apkaudio_trunk_sim, run = [run_trunk_sim_agent], panels = [trunk_sim])`). Modules: `roster.rs` (which frames, off the bus), `sim.rs` (one protocol's matrices), `validate.rs` (double validation), `worker.rs` (one protocol's thread and Ward-Beck session), `voice.rs` (the frames' voices), `voice_wire.rs` (the chunk on the wire, the caster's own module copied), `places.rs` (sites for saying them) |
 | **Container** | `Plugin-TRUNK_SIM`, command `apk-trunk_sim` |
 | **Profile** | `intercom` (`raise = compose`: up while its stack is up) |
 | **Network** | host — the caster's Ward-Beck port is on this machine (`caster = 127.0.0.1:7879`) |
 | **Capability** | none (`cap_drop: ALL` from the base): one outbound TCP session per protocol, and the broker |
-| **Talks to** | the broker; the caster plugin (PLUGIN.TRUNK_CASTER) on its Ward-Beck TCP port |
+| **Talks to** | the broker (a second session for the voices); the caster plugin (PLUGIN.TRUNK_CASTER) on its Ward-Beck TCP port; `espeak-ng` (in the shared plugin image) when `voice = on` |
 | **Bus token** | `trunk_sim` (`apkaudio_contracts::trunk::SIM_TOKEN`) — contract `contracts/TRUNK.md` |
 | **CI** | `.github/workflows/ci.yml` → `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml@sdk-v0.9` (cargo test + clippy alone, api shape, compose config). Fails standalone until an SDK publish carries the `trunk` contract; builds in the monorepo through the engine's `[patch]` |
 
@@ -30,12 +30,29 @@ frame-sim (`PODS/POD.THICK/INTERCOM.Caster/SRC/TRUNK-SIMULATOR/frame-sim`, kept 
 | `trunk_sim/{protocol}/Frame/{frame}/ack` | no | said | the applied line |
 | `trunk_sim/{protocol}/Frame/{frame}/reject` | no | said | `reason\|line`: `only via ward-beck`, `only via mqtt`, `no such port` |
 | `trunk_sim/Device/{protocol}/{field}` | no, every `restate_s` | said | the protocol as a device: `name model protocol status caster frames frame_ids closed applied validated rejects waiting checked_in_at last_online`. Panel `Gui/Panels/trunk_sim-<protocol>` (`SRC/gui/trunk_sim/trunk_sim.json`), presence `APK.audio/Discovery/trunksim/trunksim:<protocol>` |
-| `config`, `incoming/{state,detail,api}`, `selftest*`, `telemetry` | as every plugin | said | the runner's; `detail` lists the protocols hosted, `partial` while none |
+| `trunk/Site/{slug}` | yes | heard (voices on) | where a site is (country, continent), for saying it; replaces frame-sim's GET of `/api/sites` |
+| `trunk_sim/{protocol}/Frame/{frame}/voice1` and `voice5` | no | said (voices on) | one voice chunk, `V1\|id\|cut\|index\|total\|8000\|crc32\|kind\|text b64\|pcm b64\|sent_ms` (contracts/TRUNK.md); both cuts of each saying sent at once, each chunk as its audio has played, on a broker session of their own; `voice_faults` of them damaged or dropped |
+| `config`, `incoming/{state,detail,api}`, `selftest*`, `telemetry` | as every plugin | said | the runner's; `detail` lists the protocols hosted, `partial` while none; with voices on, frames talking, sayings, chunks, kB, dropped, damaged |
 
 **Ward-Beck (TCP, `caster`)**, one session per protocol, as frame-sim:
 - **On connect:** a `CHECKIN` for `<protocol>-*`, then each hosted frame's full check-in.
 - **On each line:** an applied `CLOSE`/`OPEN` line is echoed back.
 - **Every `checkin_s`:** a full check-in for every frame (a `CHECKIN` line plus one `CLOSE` line per closed crosspoint).
+
+## Voices
+
+Every hosted frame says what it is (frame, site, country, continent, airport, protocol, simulator)
+when first hosted, then, while it carries a connection, says its connections from and to, round
+robin, in its country's accent (`espeak-ng`; tones when it is missing). Each saying is cut into
+1 s and 5 s chunks sent at the same time; PLUGIN.TRUNK_CASTER (`voices.rs`) puts them back together
+second by second, correcting a damaged or dropped 1 s chunk from the 5 s cut, and keeps each
+frame's newest recording as `TRUNK-USAGE/voices/<frame>-<kind>.wav` with a line in `voices.jsonl`.
+
+**Off by default** (`voice = off`, `APK_TRUNK_SIM_VOICE=on` turns it on). Measured 2026-10-31 with
+the caster's 710 frames: 498 frames talking put **17.4 MB/s** on the APK broker (522 MB in 30 s,
+15,418 chunks), and Node-BareMetal's `mqtt-store` logs every byte of it. The caster reassembled
+1,602 recordings in that run, 0 seconds lost. Tunables: `voice_faults` (0.05), `voice_pace` (1.0),
+`voice_gap_ms` (600), `voice_synth_parallel` (4).
 
 ## Try it
 
@@ -45,11 +62,13 @@ cargo test -p apkaudio-trunk_sim
 cargo clippy -p apkaudio-trunk_sim --no-deps --all-targets -- -D warnings
 COMPOSE_PROFILES=intercom docker compose -f 'PODS/POD.THICK/DISCOVERY.Engine/Docker/docker-compose.yml' up -d trunk_sim
 mosquitto_sub -v -t 'APK.audio/System/Protocols/trunk_sim/#'
+# voices, briefly (see the load above):
+APK_TRUNK_SIM_VOICE=on COMPOSE_PROFILES=intercom docker compose -f 'PODS/POD.THICK/DISCOVERY.Engine/Docker/docker-compose.yml' up -d trunk_sim
+docker exec Plugin-TRUNK_CASTER tail -2 /var/lib/apkaudio/trunk/TRUNK-USAGE/voices/voices.jsonl
 ```
 
 ## Not yet
 
-- **Voices:** the frames' voices (espeak-ng speech, `voice1`/`voice5` chunks) are not ported. `voice = on` is refused, and `detail` gives the reason.
 - **Standalone CI:** it fails until the next SDK publish carries the `trunk` contract.
 - **Presence protocol is `trunksim`, not the token:** `topics::is_device_id` refuses `_` before the colon, so no plugin with an underscore in its token can hold presence under its own name. That is a contract gap, left until `contracts/` is free.
 
