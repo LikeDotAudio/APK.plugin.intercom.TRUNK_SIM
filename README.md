@@ -54,5 +54,5 @@ mosquitto_sub -v -t 'APK.audio/System/Protocols/trunk_sim/#'
 - **Presence protocol is `trunksim`, not the token:** `topics::is_device_id` refuses `_` before the colon, so no plugin with an underscore in its token can hold presence under its own name. That is a contract gap, left until `contracts/` is free.
 
 <!-- wiki:smoke -->
-**Smoke test** — ❌ FAIL 1/2 since 2026-10-31 13:43 EDT — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
+**Smoke test** — ✅ PASS 2/2 since 2026-10-31 13:49 EDT — [results](Documentation/%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
 <!-- /wiki:smoke -->

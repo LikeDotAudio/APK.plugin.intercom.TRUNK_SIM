@@ -14,5 +14,5 @@ The documentation for `PLUGIN.TRUNK_SIM`, in the same lanes as the APK.audio mon
 <!-- /wiki:lanes -->
 
 <!-- wiki:smoke -->
-**Smoke test** — ❌ FAIL 1/2 since 2026-10-31 13:43 EDT — [results](%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
+**Smoke test** — ✅ PASS 2/2 since 2026-10-31 13:49 EDT — [results](%F0%9F%A7%A9Manual%20and%20Artifacts/SMOKE.md)
 <!-- /wiki:smoke -->

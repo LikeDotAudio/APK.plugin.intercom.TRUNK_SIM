@@ -4,13 +4,13 @@ Is `PLUGIN.TRUNK_SIM` deployed? Written by `.apk.scripts/smoke.py` from the modu
 
 ← [Wiki home](../README.md)
 
-**❌ FAIL** — 1/2 checks, since 2026-10-31 13:43 EDT
+**✅ PASS** — 2/2 checks, since 2026-10-31 13:49 EDT
 
 | Check | Target | Result | Detail |
 |---|---|---|---|
 | pushed | [APK.plugin.intercom.TRUNK_SIM](https://github.com/LikeDotAudio/APK.plugin.intercom.TRUNK_SIM) | ✅ | HEAD is on origin |
-| container | `Plugin-TRUNK_SIM` | ❌ | not on this machine |
+| container | `Plugin-TRUNK_SIM` | ✅ | running, healthy |
 
 Re-run: `python3 .apk.scripts/smoke.py PODS/POD.THICK/PLUGINS/PLUGIN.TRUNK_SIM`
 
-<!-- smoke:sig 6da037fdfbc5 since 2026-10-31 13:43 EDT -->
+<!-- smoke:sig d236611a351f since 2026-10-31 13:49 EDT -->
