@@ -1,0 +1,23 @@
+# apkaudio-trunk_sim — made from PODS/POD.THICK/PLUGINS/_template (PLAN-3411.01).
+#
+# BUILDS FROM ITS OWN REPOSITORY (PLAN-3397.01): no workspace key, no inherited
+# field, no `path = "../…"` dependency. The runner and the contracts come from
+# APK.plugin.SDK by tag; a sibling plugin or a LIB.* library comes from its own
+# repository by `rev` (see `apkaudio-maclookup` in PLUGIN.PING). In the
+# monorepo the engine workspace lists this crate as `members/PLUGIN.TRUNK_SIM`
+# and its [patch] points every git name back at the local source.
+[package]
+name = "apkaudio-trunk_sim"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# The container entry point in src/bin/apk-trunk_sim.rs.
+apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.9" }
+apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v0.9" }
+# 0.24, the runner's: a second rumqttc in the image is a second TLS stack.
+rumqttc = "0.24"
+
+[[bin]]
+name = "apk-trunk_sim"
+path = "src/bin/apk-trunk_sim.rs"

@@ -1,0 +1,47 @@
+# PLUGIN.TRUNK_SIM — one container, one binary (apk-trunk_sim) from the shared
+# plugin image. Made from PODS/POD.THICK/PLUGINS/_template by
+# PODS/POD.manager/MANAGER.Docktor/K8/new-plugin.sh (PLAN-3411.01).
+#     COMPOSE_PROFILES=intercom docker compose -f 'PODS/POD.THICK/PLUGINS/PLUGIN.TRUNK_SIM/Docker/docker-compose.yml' up -d
+# Normally started with the other plugins, by node role:
+#     COMPOSE_PROFILES=intercom docker compose -f 'PODS/POD.THICK/DISCOVERY.Engine/Docker/docker-compose.yml' up -d
+# The image, the capability floor (cap_drop: ALL, read-only), the broker
+# variables and the healthcheck are the base service in
+# DISCOVERY.Engine/Docker/plugin-base.yml; this file says only what is THIS
+# plugin's. Add a capability with cap_add only for a named reason.
+
+# ONE PROJECT WITH THE REST (`apk-audio`), so the plugins clump with the node.
+name: apk-audio
+
+# IN THE POD: the discovery engine's compose file must `include:` this one, and
+# DockTor's K8/plugin-includes.sh fails when it does not (PLAN-3395.01).
+x-apk-plugin: true
+
+services:
+  trunk_sim:
+    extends:
+      file: "../../../DISCOVERY.Engine/Docker/plugin-base.yml"
+      service: plugin-host
+    container_name: Plugin-TRUNK_SIM
+    # WHAT THIS IS, said by the container itself (PLAN-3409.01): DockTor reads
+    # these with docker inspect, so its purpose and endpoint panes keep no list.
+    labels:
+      audio.apk.purpose: "TRUNK_SIM — say in one line what this plugin finds or does"
+      audio.apk.purpose.what: "apk-trunk_sim on host networking: what it listens to or asks, and what it publishes."
+      audio.apk.purpose.why: "What would go unseen or undone without it."
+    command: ["apk-trunk_sim"]
+    # The node role that starts it. A service without a profile would start on
+    # every node (plugin-includes.sh refuses that).
+    profiles: [intercom]
+
+# Declared exactly as plugin-base.yml declares them: include: refuses one
+# resource declared two ways (plugin-includes.sh `drift`).
+volumes:
+  apk-audio-logs:
+    name: apk-audio-logs
+    driver: local
+    driver_opts:
+      type: none
+      o: bind
+      device: "${APKAUDIO_REPO:-${PWD}}/Documentation/LOGS"
+  mac-lookup-cache:
+    name: apk-audio-mac-lookup-cache
