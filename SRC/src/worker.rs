@@ -41,10 +41,9 @@ struct Link {
     partial: String,
 }
 
-/// The presence protocol: `trunksim`, not the token. `topics::is_device_id`
-/// takes only `[a-z0-9]` before the colon, so `trunk_sim:<protocol>` is refused
-/// and nothing would be tracked. A contract gap, noted in the README.
-pub const PRESENCE_PROTOCOL: &str = "trunksim";
+/// The presence protocol is the token. Since contracts 0.5.0 (ROAD-3453)
+/// `topics::is_device_id` admits `_`, so `trunk_sim:<protocol>` is a legal id.
+pub const PRESENCE_PROTOCOL: &str = "trunk_sim";
 
 /// The presence sighting for one protocol: its id is the protocol.
 pub fn sighting(protocol: &str) -> Sighting {
