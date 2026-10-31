@@ -66,8 +66,44 @@ pub fn self_test(depth: Depth) -> Report {
         "every tunable this agent reads is declared in config.ini and valid",
         crate::Settings::from_ini(CONFIG_INI).map(|_| ()),
     ));
+    report.record(Check::from_result(
+        "a_line_applies_only_when_both_copies_arrive",
+        Depth::Own,
+        "double validation: one copy switches nothing, its twin applies it",
+        double_validation(),
+    ));
+    report.record(Check::from_result(
+        "the_protocols_come_off_the_casters_frames",
+        Depth::Own,
+        "a retained Frame document names a protocol this container would host",
+        roster_from_frames(),
+    ));
 
     report
+}
+
+fn double_validation() -> Result<(), String> {
+    use crate::roster::FrameInfo;
+    use crate::sim::{Outcome, ProtocolSim};
+    use crate::validate::Path;
+    let mut sim = ProtocolSim::new("dante", std::time::Duration::from_secs(3), true);
+    sim.host(&[FrameInfo { id: "dante-01".into(), protocol: "dante".into(), site: "HQ".into(), user_ports: 56, casters: 8 }]);
+    let line = apkaudio_contracts::trunk::Line::parse("HQ,dante-01,U00,a,CLOSE,b,U05,dante-01,HQ")?;
+    if sim.receive(&line, Path::Tcp) != Outcome::Waiting {
+        return Err("a lone TCP copy was applied".into());
+    }
+    match sim.receive(&line, Path::Mqtt) {
+        Outcome::Applied { .. } => Ok(()),
+        other => Err(format!("its MQTT twin did not apply it: {other:?}")),
+    }
+}
+
+fn roster_from_frames() -> Result<(), String> {
+    let doc = br#"{"id":"sip-01","protocol":"sip","site":"HQ","user_ports":56,"casters":8}"#;
+    let mut roster = crate::roster::Roster::default();
+    roster.set("sip-01", crate::roster::parse_frame(doc));
+    let hosted = roster.hosted(&crate::roster::Wanted::All, 0);
+    if hosted.get("sip").map(Vec::len) == Some(1) { Ok(()) } else { Err(format!("hosted {hosted:?}")) }
 }
 
 /// The four self-test topics, built. An error here is a module name that

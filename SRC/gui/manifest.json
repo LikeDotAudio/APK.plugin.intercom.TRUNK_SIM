@@ -1,0 +1,11 @@
+{
+  "_note": {
+    "_": "This key is not a family. Keys beginning with _ are notes.",
+    "shape": "device_depth 1: each simulated protocol is …/trunk_sim/Device/<protocol>/<field> and presents one panel (Gui/Panels/trunk_sim-<protocol>). The frames themselves are trunk_sim/<protocol>/Frame/<frame>/state documents, without a panel each."
+  },
+  "trunk_sim": {
+    "tab": "9_TRUNK_SIM",
+    "tree": "7_Device_Consoles",
+    "device_depth": 1
+  }
+}

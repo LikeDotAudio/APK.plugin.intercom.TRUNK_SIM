@@ -1,0 +1,265 @@
+{
+  "trunk_sim_Console": {
+    "type": "OcaBin",
+    "id": "50.100.44.1",
+    "geometry": {
+      "anchor": "NSEW"
+    },
+    "behavior": {
+      "overflow_ns": "auto",
+      "overflow_ew": "auto",
+      "fluid_ew": true
+    },
+    "description": {
+      "En": "Trunk-Caster simulator — ${model}",
+      "Fr": "Trunk-Caster simulator — ${model}",
+      "De": "Trunk-Caster simulator — ${model}",
+      "Es": "Trunk-Caster simulator — ${model}"
+    },
+    "blocks": {
+      "Simulator": {
+        "type": "OcaBlock",
+        "description": {
+          "En": "Simulator",
+          "Fr": "Simulator",
+          "De": "Simulator",
+          "Es": "Simulator",
+          "show_label": true
+        },
+        "layout_columns": 2,
+        "layout": {
+          "pady": 4,
+          "sticky": "nsew"
+        },
+        "fields": {
+          "name": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Simulator",
+              "Fr": "Simulator",
+              "De": "Simulator",
+              "Es": "Simulator"
+            },
+            "value_default": "---",
+            "device_state": "name",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "protocol": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Protocol",
+              "Fr": "Protocol",
+              "De": "Protocol",
+              "Es": "Protocol"
+            },
+            "value_default": "---",
+            "device_state": "protocol",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "status": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Caster link",
+              "Fr": "Caster link",
+              "De": "Caster link",
+              "Es": "Caster link"
+            },
+            "value_default": "---",
+            "device_state": "status",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "caster": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Ward-Beck port",
+              "Fr": "Ward-Beck port",
+              "De": "Ward-Beck port",
+              "Es": "Ward-Beck port"
+            },
+            "value_default": "---",
+            "device_state": "caster",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "checked_in_at": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Last check-in",
+              "Fr": "Last check-in",
+              "De": "Last check-in",
+              "Es": "Last check-in"
+            },
+            "value_default": "---",
+            "device_state": "checked_in_at",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          }
+        }
+      },
+      "Frames": {
+        "type": "OcaBlock",
+        "description": {
+          "En": "Frames",
+          "Fr": "Frames",
+          "De": "Frames",
+          "Es": "Frames",
+          "show_label": true
+        },
+        "layout_columns": 2,
+        "layout": {
+          "pady": 4,
+          "sticky": "nsew"
+        },
+        "fields": {
+          "frames": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Frames hosted",
+              "Fr": "Frames hosted",
+              "De": "Frames hosted",
+              "Es": "Frames hosted"
+            },
+            "value_default": "---",
+            "device_state": "frames",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "frame_ids": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Frame ids",
+              "Fr": "Frame ids",
+              "De": "Frame ids",
+              "Es": "Frame ids"
+            },
+            "value_default": "---",
+            "device_state": "frame_ids",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "closed": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Crosspoints closed",
+              "Fr": "Crosspoints closed",
+              "De": "Crosspoints closed",
+              "Es": "Crosspoints closed"
+            },
+            "value_default": "---",
+            "device_state": "closed",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          }
+        }
+      },
+      "Validation": {
+        "type": "OcaBlock",
+        "description": {
+          "En": "Validation",
+          "Fr": "Validation",
+          "De": "Validation",
+          "Es": "Validation",
+          "show_label": true
+        },
+        "layout_columns": 2,
+        "layout": {
+          "pady": 4,
+          "sticky": "nsew"
+        },
+        "fields": {
+          "applied": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Lines applied",
+              "Fr": "Lines applied",
+              "De": "Lines applied",
+              "Es": "Lines applied"
+            },
+            "value_default": "---",
+            "device_state": "applied",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "validated": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Double validated",
+              "Fr": "Double validated",
+              "De": "Double validated",
+              "Es": "Double validated"
+            },
+            "value_default": "---",
+            "device_state": "validated",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "rejects": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Rejected",
+              "Fr": "Rejected",
+              "De": "Rejected",
+              "Es": "Rejected"
+            },
+            "value_default": "---",
+            "device_state": "rejects",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          },
+          "waiting": {
+            "type": "_TextInput",
+            "label": {
+              "En": "Waiting for twin",
+              "Fr": "Waiting for twin",
+              "De": "Waiting for twin",
+              "Es": "Waiting for twin"
+            },
+            "value_default": "---",
+            "device_state": "waiting",
+            "read_only": true,
+            "layout": {
+              "width": "100%",
+              "font": 13
+            }
+          }
+        }
+      }
+    }
+  }
+}
