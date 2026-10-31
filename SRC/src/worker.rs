@@ -16,7 +16,7 @@ use crate::{Settings, TOKEN};
 
 use apk_plugin_runner::presence;
 use apkaudio_contracts::device_publish::Sighting;
-use apkaudio_contracts::trunk::{self, Line};
+use apkaudio_contracts::trunk::{self, Batcher, Line};
 use rumqttc::{Client, QoS};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
@@ -29,8 +29,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub enum Msg {
     /// Host exactly these frames. An empty list ends the thread.
     Host(Vec<FrameInfo>),
-    /// The MQTT twin of a line, from `trunk_sim/{protocol}/Frame/{frame}/line`.
-    Mqtt(Line),
+    /// The MQTT twins in one batch from `trunk_sim/{protocol}/Frame/{frame}/line`,
+    /// in order (contracts 0.6.0). Each is validated on its own.
+    Mqtt(Vec<Line>),
 }
 
 /// How long a read waits before the thread looks at its mailbox again.
@@ -113,6 +114,8 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
     let mut last_checkin = Instant::now();
     let mut last_restate = Instant::now() - settings.restate;
     let mut restate = Restate::new(settings.state_coalesce, Instant::now());
+    // The acks, batched per frame (contracts 0.6.0, ROAD-3457).
+    let mut acks = Batcher::new(settings.batch, settings.batch_max);
     let caster = settings.caster.clone();
     println!("🎛️  [{TOKEN}] {protocol}: simulator started, caster {caster}");
 
@@ -167,7 +170,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                             Ok(line) if line.is_checkin() => sim.adopt_checkin(&line),
                             Ok(line) => {
                                 let out = sim.receive(&line, Path::Tcp);
-                                if handle(&client, &mut sim, &mut restate, &line, out, Some(&mut l.writer), voice.as_ref()).is_err() {
+                                if handle(&client, &mut sim, &mut restate, &mut acks, &line, out, Some(&mut l.writer), voice.as_ref()).is_err() {
                                     lost = true;
                                     break;
                                 }
@@ -221,11 +224,13 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                         v.host(&protocol, &ids);
                     }
                 }
-                Ok(Msg::Mqtt(line)) => {
-                    let out = sim.receive(&line, Path::Mqtt);
-                    let writer = link.as_mut().map(|l| &mut l.writer);
-                    if handle(&client, &mut sim, &mut restate, &line, out, writer, voice.as_ref()).is_err() {
-                        link = None;
+                Ok(Msg::Mqtt(lines)) => {
+                    for line in &lines {
+                        let out = sim.receive(line, Path::Mqtt);
+                        let writer = link.as_mut().map(|l| &mut l.writer);
+                        if handle(&client, &mut sim, &mut restate, &mut acks, line, out, writer, voice.as_ref()).is_err() {
+                            link = None;
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -243,6 +248,11 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                 let _ = client.try_publish(t, QoS::AtLeastOnce, r, payload);
             }
             restate.mark(&frame);
+        }
+
+        // ── the acks whose batch is due (ROAD-3457) ──────────────────────
+        for (topic, batch) in acks.due(Instant::now()) {
+            publish_acks(&client, topic, &batch);
         }
 
         // ── the coalesced SimFrame restate (ROAD-3457) ───────────────────
@@ -282,7 +292,11 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
         }
     }
 
-    // The protocol left the roster: erase what it retained and say it departed.
+    // The protocol left the roster: the last acks go, then erase what it
+    // retained and say it departed.
+    for (topic, batch) in acks.drain() {
+        publish_acks(&client, topic, &batch);
+    }
     for id in sim.frames.keys() {
         erase_state(&client, &protocol, id);
     }
@@ -312,16 +326,20 @@ fn send(writer: &mut TcpStream, lines: &[Line]) -> std::io::Result<()> {
 }
 
 /// What an outcome says: an applied line is echoed on TCP (speaking as a
-/// crosspoint) and acked on `…/ack`; a refused one is reported on `…/reject`.
-fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
+/// crosspoint) and acked into its frame's `…/ack` batch (published when the
+/// batch is due or full); a refused one is reported on `…/reject` at once.
+#[allow(clippy::too_many_arguments)]
+fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, acks: &mut Batcher, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
     let protocol = sim.protocol.clone();
     match out {
         Outcome::Applied { frame } => {
             if let Some(w) = writer {
                 send(w, std::slice::from_ref(line))?;
             }
-            if let Ok((t, r)) = trunk::ack_topic(&protocol, &frame) {
-                let _ = client.try_publish(t, QoS::AtLeastOnce, r, line.render());
+            if let Ok((t, _)) = trunk::ack_topic(&protocol, &frame)
+                && let Some((t, full)) = acks.push(&t, line.render(), Instant::now())
+            {
+                publish_acks(client, t, &full);
             }
             restate.mark(&frame);
         }
@@ -341,6 +359,13 @@ fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, line: &
         Outcome::Ignored | Outcome::Waiting => {}
     }
     Ok(())
+}
+
+/// One `…/ack` message: a frame's applied lines, `{"acks": [...]}`.
+fn publish_acks(client: &Client, topic: String, batch: &[String]) {
+    if !batch.is_empty() {
+        let _ = client.try_publish(topic, QoS::AtLeastOnce, false, trunk::render_ack_batch(batch));
+    }
 }
 
 fn publish_state(client: &Client, sim: &ProtocolSim, frame: &str) {
@@ -366,6 +391,61 @@ mod tests {
             assert!(apkaudio_contracts::topics::discovery(PRESENCE_PROTOCOL, &id).is_ok());
         }
         assert!(device_prefix("dante").unwrap().ends_with("/trunk_sim/Device/dante"));
+    }
+
+    /// ROAD-3457 / contracts 0.6.0: N twins arriving in ONE `…/line` batch are
+    /// each validated against their TCP copy and each applied, exactly as N
+    /// single twins were, and their N acks leave as ONE `…/ack` message, in order.
+    #[test]
+    fn a_batch_of_twins_is_validated_line_by_line_and_acked_as_one_batch() {
+        use crate::roster::FrameInfo;
+        let frame = FrameInfo { id: "dante-01".into(), protocol: "dante".into(), site: "HQ".into(), user_ports: 56, casters: 8 };
+        let n = 40usize;
+        let lines: Vec<Line> = (0..n)
+            .map(|i| Line::parse(&format!("HQ,dante-01,U{:02},A{i},{},B{i},U{:02},dante-01,HQ", i, if i % 3 == 2 { "OPEN" } else { "CLOSE" }, i + 1)).unwrap())
+            .collect();
+        // The reference: one MQTT twin per message, as 0.5.0 did.
+        let mut single = ProtocolSim::new("dante", Duration::from_secs(3), true);
+        single.host(std::slice::from_ref(&frame));
+        let single_out: Vec<Outcome> = lines
+            .iter()
+            .map(|l| {
+                assert_eq!(single.receive(l, Path::Tcp), Outcome::Waiting);
+                single.receive(l, Path::Mqtt)
+            })
+            .collect();
+        // Batched: TCP copies first, then the one batch the caster published.
+        let mut sim = ProtocolSim::new("dante", Duration::from_secs(3), true);
+        sim.host(std::slice::from_ref(&frame));
+        for l in &lines {
+            assert_eq!(sim.receive(l, Path::Tcp), Outcome::Waiting);
+        }
+        let texts: Vec<String> = lines.iter().map(Line::render).collect();
+        let twins = crate::twins(trunk::render_line_batch(&texts).as_bytes()).unwrap();
+        assert_eq!(twins, lines, "the batch carries every line, in order");
+        let (client, _connection) = rumqttc::Client::new(rumqttc::MqttOptions::new("t", "127.0.0.1", 1), 4 * n);
+        let t0 = Instant::now();
+        let mut acks = Batcher::new(Duration::from_millis(100), 200);
+        let mut restate = Restate::new(Duration::from_secs(1), t0);
+        let mut batch_out = Vec::new();
+        for l in &twins {
+            let out = sim.receive(l, Path::Mqtt);
+            batch_out.push(out.clone());
+            handle(&client, &mut sim, &mut restate, &mut acks, l, out, None, None).unwrap();
+        }
+        assert_eq!(batch_out, single_out, "per-line validation results unchanged");
+        assert!(batch_out.iter().all(|o| matches!(o, Outcome::Applied { .. })));
+        assert_eq!(sim.state_doc("dante-01"), single.state_doc("dante-01"), "the same frame state");
+        assert_eq!(acks.pending(), n, "nothing published before the window");
+        let out = acks.drain();
+        assert_eq!(out.len(), 1, "one ack message for {n} applied lines");
+        let (topic, batch) = &out[0];
+        assert_eq!(topic, &trunk::ack_topic("dante", "dante-01").unwrap().0);
+        assert_eq!(trunk::parse_ack_batch(&trunk::render_ack_batch(batch)).unwrap(), texts, "one ack per line, in order");
+        // A twin batch holding a check-in and a broken entry: those are skipped, the rest kept.
+        let mixed = trunk::render_line_batch(&["HQ,dante-01,CHECKIN,now,OPEN,0 crosspoints,0,dante-01,HQ".into(), "not,a,line".into(), texts[0].clone()]);
+        assert_eq!(crate::twins(mixed.as_bytes()).unwrap(), vec![lines[0].clone()]);
+        assert!(crate::twins(b"{\"lines\":[]}").is_err());
     }
 
     /// ROAD-3457: N lines applied inside one window are ONE state publish

@@ -14,10 +14,10 @@
 //! ```text
 //! heard   trunk/Device/Frame/{frame}                  retained   the roster (protocol, site, ports)
 //!         trunk/incoming/state                         retained   `unavailable` = the caster's will: host nothing
-//!         trunk_sim/{protocol}/Frame/{frame}/line      —          the MQTT twin of a Ward-Beck line
+//!         trunk_sim/{protocol}/Frame/{frame}/line      —          the MQTT twins of Ward-Beck lines, batched (contracts 0.6.0)
 //!         trunk/Site/{slug}                            retained   where a site is, for the voices
 //! said    trunk_sim/{protocol}/Frame/{frame}/state     retained   SimFrame (contracts/TRUNK.md), ≤ 1/s per frame
-//!         trunk_sim/{protocol}/Frame/{frame}/ack       —          the applied line
+//!         trunk_sim/{protocol}/Frame/{frame}/ack       —          the applied lines, batched: ≤ batch_ms, ≤ batch_max
 //!         trunk_sim/{protocol}/Frame/{frame}/reject    —          reason|line
 //!         trunk_sim/Device/{protocol}/{field}          —          the protocol as a device (panel, presence)
 //!         trunk_sim/{protocol}/Frame/{frame}/voice1|5  —          the frames' voices ([`voice`], own broker session)
@@ -57,6 +57,10 @@ pub struct Settings {
     pub double_validate: bool,
     pub restate: Duration,
     pub state_coalesce: Duration,
+    /// How long an ack waits to share a message with its frame's next acks (contracts 0.6.0).
+    pub batch: Duration,
+    /// The most acks one message carries.
+    pub batch_max: usize,
     pub voice: bool,
     pub voice_settings: voice::VoiceSettings,
 }
@@ -114,6 +118,8 @@ impl Settings {
             double_validate: flag("double_validate")?,
             restate: Duration::from_secs(num("restate_s")?),
             state_coalesce: Duration::from_millis(num("state_coalesce_ms")?),
+            batch: Duration::from_millis(num("batch_ms")?),
+            batch_max: num("batch_max")? as usize,
             voice: flag("voice")?,
             voice_settings: voice::VoiceSettings {
                 faults: frac("voice_faults")?,
@@ -129,6 +135,9 @@ impl Settings {
                 synth_parallel: num("voice_synth_parallel")? as usize,
             },
         };
+        if s.batch.is_zero() || !(1..=apkaudio_contracts::trunk::BATCH_MAX).contains(&s.batch_max) {
+            return Err(format!("batch_ms must be above 0 and batch_max within 1–{}", apkaudio_contracts::trunk::BATCH_MAX));
+        }
         if s.voice_settings.synth_parallel == 0 {
             return Err("voice_synth_parallel must be above 0".into());
         }
@@ -170,7 +179,7 @@ impl Settings {
     }
 }
 
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 15] = [
     "protocols",
     "max_frames",
     "caster",
@@ -179,6 +188,8 @@ const KEYS: [&str; 13] = [
     "double_validate",
     "restate_s",
     "state_coalesce_ms",
+    "batch_ms",
+    "batch_max",
     "voice",
     "voice_faults",
     "voice_pace",
@@ -215,6 +226,17 @@ pub fn detail(settings: &Settings, hosted: &BTreeMap<String, usize>, caster_up: 
         None => d.push_str("; voices off (voice = off)"),
     }
     d
+}
+
+/// The twins in one `…/line` payload, in order: a check-in or a line that does
+/// not parse is skipped (as a bad TCP line is), the rest each validated on their own.
+pub fn twins(payload: &[u8]) -> Result<Vec<apkaudio_contracts::trunk::Line>, String> {
+    let texts = apkaudio_contracts::trunk::parse_line_batch(&String::from_utf8_lossy(payload))?;
+    Ok(texts
+        .iter()
+        .filter_map(|t| apkaudio_contracts::trunk::Line::parse(t).ok())
+        .filter(|l| !l.is_checkin())
+        .collect())
 }
 
 fn host_name() -> String {
@@ -324,14 +346,20 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                                 s.caster_up = up;
                                 reconcile(&mut s, &settings, &client, &host);
                             }
-                        } else if let Some((protocol, _frame, leaf)) = apkaudio_contracts::trunk::parse_sim_topic(&p.topic)
+                        } else if let Some((protocol, frame, leaf)) = apkaudio_contracts::trunk::parse_sim_topic(&p.topic)
                             && leaf == "line"
-                            && let Ok(line) = apkaudio_contracts::trunk::Line::parse(String::from_utf8_lossy(&p.payload).trim())
-                            && !line.is_checkin()
                         {
+                            // A batch of twins (contracts 0.6.0): every line in it, in order.
+                            let lines = match twins(&p.payload) {
+                                Ok(lines) => lines,
+                                Err(why) => {
+                                    eprintln!("⚠️  [{TOKEN}] {protocol}/{frame}: line batch refused ({why})");
+                                    continue;
+                                }
+                            };
                             let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                            if let Some(tx) = s.workers.get(&protocol) {
-                                let _ = tx.send(worker::Msg::Mqtt(line));
+                            if let (Some(tx), false) = (s.workers.get(&protocol), lines.is_empty()) {
+                                let _ = tx.send(worker::Msg::Mqtt(lines));
                             }
                         }
                     }
@@ -378,6 +406,7 @@ mod tests {
         assert_eq!(s.caster, "127.0.0.1:7879");
         assert_eq!(s.validate, Duration::from_millis(3000));
         assert_eq!(s.state_coalesce, Duration::from_millis(1000));
+        assert_eq!((s.batch, s.batch_max), (Duration::from_millis(100), 200));
         assert!(s.double_validate);
         assert_eq!(s.voice_settings.gap, Duration::from_millis(600));
         assert!((s.voice_settings.faults - 0.05).abs() < 1e-9);
@@ -395,6 +424,8 @@ mod tests {
         assert!(Settings::from_ini(&base).unwrap_err().contains("voice_faults"));
         let base = CONFIG_INI.replace("voice_synth_parallel = 4", "voice_synth_parallel = 0");
         assert!(Settings::from_ini(&base).unwrap_err().contains("voice_synth_parallel"));
+        let base = CONFIG_INI.replace("batch_max = 200", "batch_max = 501");
+        assert!(Settings::from_ini(&base).unwrap_err().contains("batch_max"));
         let base = CONFIG_INI.replace("restate_s = 10\n", "");
         assert!(Settings::from_ini(&base).unwrap_err().contains("restate_s"));
     }
