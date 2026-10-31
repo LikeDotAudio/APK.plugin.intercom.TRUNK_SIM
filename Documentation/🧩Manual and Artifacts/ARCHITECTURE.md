@@ -6,7 +6,7 @@
 |---|---|---|
 | Entry point | `SRC/src/bin/apk-trunk_sim.rs` | `apk_plugin_runner::main!(…, panels = [trunk_sim])` — the runner owns the session, last will, `config`, `incoming/api`, self test, health file and the panel book. |
 | Agent | `SRC/src/lib.rs` `run_trunk_sim_agent` | One broker session: subscribes the caster's frames, its state and every sim line; `reconcile` starts, re-hosts or ends a protocol thread; restates `incoming/state`/`detail`. |
-| Roster | `SRC/src/roster.rs` | Frame documents → `FrameInfo`; the hosted set per protocol (`protocols`, `max_frames`). |
+| Roster | `SRC/src/roster.rs` | per-frame documents (`trunk/Frame/{frame}`, their `device`; 0.7.0 `Device/Frame` for one release) → `FrameInfo`; the hosted set per protocol (`protocols`, `max_frames`). |
 | Simulator | `SRC/src/sim.rs` `ProtocolSim` | One protocol's frames: matrices, names, applied/rejects; what a line does; check-in lines; the SimFrame document and device fields. |
 | Validation | `SRC/src/validate.rs` | The two-transport pairing, ported from the Trunk-Caster SDK's `mqtt::Validator`. |
 | Protocol thread | `SRC/src/worker.rs` | Its own Ward-Beck TCP session (announce, check-ins, echoes, reconnect with backoff), the MQTT twins from the agent, ack/reject/state, device fields and presence. |
@@ -23,7 +23,7 @@ twin is `trunk_sim/{protocol}/Frames/line|ack` (one batch per protocol, contract
 
 | frame-sim | here |
 |---|---|
-| one container per protocol (`SIM_PROTOCOL`), 28 hand-listed services | one container; protocols from `trunk/Device/Frame/#` |
+| one container per protocol (`SIM_PROTOCOL`), 28 hand-listed services | one container; protocols from `trunk/Frame/#` |
 | frames learned from the caster's CHECKIN replies to `<protocol>-*` | frames from the retained documents (port counts included); the announce is still sent, the caster's CHECKIN still names a frame's site |
 | `SIM_*` environment | `config.ini` `[trunk_sim]`, `APK_TRUNK_SIM_PROTOCOLS` / `APK_TRUNK_CASTER_WB` over it |
 | state only in TCP check-ins | also a retained SimFrame per frame |

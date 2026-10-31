@@ -23,7 +23,8 @@ frame-sim (`PODS/POD.THICK/INTERCOM.Caster/SRC/TRUNK-SIMULATOR/frame-sim`, kept 
 
 | Topic under `APK.audio/System/Protocols/` | Retained | Direction | What |
 |---|---|---|---|
-| `trunk/Device/Frame/{frame}` | yes | heard | the caster's frames: **the roster**. Each names its `protocol`, `site`, `user_ports`, `casters`; a protocol is simulated because the caster has frames of it. Empty = the frame is gone |
+| `trunk/Frame/{frame}` | yes | heard | the caster's per-frame documents (contracts 0.8.0): **the roster**. Each one's `device` names its `protocol`, `site`, `user_ports`, `casters`; a protocol is simulated because the caster has frames of it. Only the `device` is decoded (the folded trunks, connections and crosspoints are skipped). Empty, or no `device` = not a frame to host |
+| `trunk/Device/Frame/{frame}` | yes | heard | the same from a 0.7.0 caster, the Frame document bare; read for one release and ignored once a `trunk/Frame/…` document was heard (a 0.8.0 caster erases these on start) |
 | `trunk/incoming/state` | yes | heard | `unavailable` (the caster's last will) = host nothing until it is back |
 | `trunk_sim/{protocol}/Frames/line` | no | heard | the MQTT twins of the Ward-Beck lines, ONE batch per protocol per flush `{"lines": {"<frame>": [...]}}` (contracts 0.7.0); each line validated on its own, each frame's in order |
 | `trunk_sim/{protocol}/Frame/{frame}/line` | no | heard | the same from a 0.6.0 caster, a batch per frame `{"lines": [...]}`; read for one release |

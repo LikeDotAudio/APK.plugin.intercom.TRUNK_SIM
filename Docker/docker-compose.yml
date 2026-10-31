@@ -36,7 +36,7 @@ services:
     # these with docker inspect, so its purpose and endpoint panes keep no list.
     labels:
       audio.apk.purpose: "Trunk-Caster frame simulators — a simulated intercom frame set per protocol"
-      audio.apk.purpose.what: "apk-trunk_sim on host networking: reads the caster's frames off trunk/Device/Frame/#, hosts each protocol's frames, speaks Ward-Beck lines to the caster on TCP 7879, applies a line only when its MQTT twin agrees, and publishes each frame's state under trunk_sim/{protocol}/…"
+      audio.apk.purpose.what: "apk-trunk_sim on host networking: reads the caster's frames off trunk/Frame/# (contracts 0.8.0), hosts each protocol's frames, speaks Ward-Beck lines to the caster on TCP 7879, applies a line only when its MQTT twin agrees, and publishes each frame's state under trunk_sim/{protocol}/…"
       audio.apk.purpose.why: "Without it the caster has no frames to switch: every protocol's trunks, crosspoints and Intercom windows would be empty on a bench with no real intercom."
       audio.apk.endpoint.1: "copy tcp://127.0.0.1:7879 the caster's Ward-Beck port this connects to"
     environment:

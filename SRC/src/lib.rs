@@ -12,7 +12,8 @@
 //! retained frame documents ([`roster`]), narrowed by config.ini.
 //!
 //! ```text
-//! heard   trunk/Device/Frame/{frame}                  retained   the roster (protocol, site, ports)
+//! heard   trunk/Frame/{frame}                         retained   the roster: each frame document's device (protocol, site, ports), contracts 0.8.0
+//!         trunk/Device/Frame/{frame}                  retained   the same from a 0.7.0 caster (read for one release)
 //!         trunk/incoming/state                         retained   `unavailable` = the caster's will: host nothing
 //!         trunk_sim/{protocol}/Frames/line             —          the MQTT twins of Ward-Beck lines, one batch per protocol (contracts 0.7.0)
 //!         trunk_sim/{protocol}/Frame/{frame}/line      —          the same per frame, from a 0.6.0 caster (read for one release)
@@ -34,7 +35,7 @@ pub mod voice_wire;
 pub mod places;
 pub mod worker;
 
-use roster::{Roster, Wanted, frame_of_topic, parse_frame};
+use roster::{Roster, Wanted, frame_of_topic, legacy_frame_of_topic, parse_frame, parse_frame_doc};
 use rumqttc::{Event, Packet, QoS};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Sender, channel};
@@ -203,7 +204,7 @@ pub fn detail(settings: &Settings, hosted: &BTreeMap<String, usize>, caster_up: 
     let mut d = if !caster_up {
         "the caster is unavailable (its last will): hosting nothing".to_string()
     } else if hosted.is_empty() {
-        "no caster frames heard yet (trunk/Device/Frame/#): hosting nothing".to_string()
+        "no caster frames heard yet (trunk/Frame/#): hosting nothing".to_string()
     } else {
         let list: Vec<String> = hosted.iter().map(|(p, n)| format!("{p}×{n}")).collect();
         format!("simulating {} protocols, Ward-Beck to {}: {}", hosted.len(), settings.caster, list.join(", "))
@@ -310,6 +311,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
         .connect();
 
     let frame_filter = roster::frame_filter();
+    let legacy_frame_filter = roster::legacy_frame_filter();
     let sim_root = apkaudio_contracts::topics::protocols(TOKEN, &[]).unwrap_or_default();
     // The protocol batches (0.7.0) and, for one release, a 0.6.0 caster's per-frame ones.
     let line_filter = format!("{sim_root}/+/{}/line", apkaudio_contracts::trunk::PROTOCOL_LEVEL);
@@ -335,6 +337,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
         let (shared, client, settings, host) = (shared.clone(), client.clone(), settings.clone(), host.clone());
         let (frame_filter, line_filter, legacy_line_filter, caster_state) = (frame_filter.clone(), line_filter.clone(), legacy_line_filter.clone(), caster_state.clone());
         let (site_filter, site_prefix, voice) = (site_filter.clone(), site_prefix.clone(), voice.clone());
+        let legacy_frame_filter = legacy_frame_filter.clone();
         std::thread::spawn(move || {
             let mut backoff = apkaudio_contracts::broker_backoff::Backoff::new();
             for event in connection.iter() {
@@ -345,8 +348,8 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                 };
                 match event {
                     Event::Incoming(Packet::ConnAck(_)) => {
-                        let wanted = [&frame_filter, &line_filter, &legacy_line_filter, &caster_state, &site_filter];
-                        for f in wanted.into_iter().take(if voice.is_some() { 5 } else { 4 }) {
+                        let wanted = [&frame_filter, &legacy_frame_filter, &line_filter, &legacy_line_filter, &caster_state, &site_filter];
+                        for f in wanted.into_iter().take(if voice.is_some() { 6 } else { 5 }) {
                             let _ = client.try_subscribe(f.clone(), QoS::AtLeastOnce);
                         }
                     }
@@ -354,8 +357,14 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                         if let (Some(v), Some(slug)) = (&voice, p.topic.strip_prefix(site_prefix.as_str())) {
                             v.set_site(slug, &p.payload);
                         } else if let Some(id) = frame_of_topic(&p.topic) {
+                            let info = parse_frame_doc(&id, &p.payload);
                             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                            if s.roster.set(&id, parse_frame(&p.payload)) {
+                            if s.roster.set(&id, info) {
+                                reconcile(&mut s, &settings, &client, &host);
+                            }
+                        } else if let Some(id) = legacy_frame_of_topic(&p.topic) {
+                            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                            if s.roster.set_legacy(&id, parse_frame(&p.payload)) {
                                 reconcile(&mut s, &settings, &client, &host);
                             }
                         } else if p.topic == caster_state {
