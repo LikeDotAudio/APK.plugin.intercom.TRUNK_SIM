@@ -42,6 +42,13 @@ pub enum Outcome {
     Refused { frame: String, reason: String },
 }
 
+/// What a re-host did: frames dropped, and frames whose SimFrame is new or changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hosted {
+    pub gone: Vec<String>,
+    pub changed: Vec<String>,
+}
+
 #[derive(Debug)]
 pub struct ProtocolSim {
     pub protocol: String,
@@ -56,20 +63,28 @@ impl ProtocolSim {
     }
 
     /// Host exactly these frames (the roster's latest word). Returns the ids
-    /// that stopped being hosted, so their retained state can be erased.
-    pub fn host(&mut self, wanted: &[FrameInfo]) -> Vec<String> {
+    /// that stopped being hosted, so their retained state can be erased, and
+    /// the ids that are new or whose site changed — the only frames whose
+    /// SimFrame document a re-host alters (ROAD-3457: a re-host used to
+    /// restate every frame of the protocol).
+    pub fn host(&mut self, wanted: &[FrameInfo]) -> Hosted {
         let keep: BTreeSet<&str> = wanted.iter().map(|f| f.id.as_str()).collect();
         let gone: Vec<String> = self.frames.keys().filter(|id| !keep.contains(id.as_str())).cloned().collect();
         for id in &gone {
             self.frames.remove(id);
         }
+        let mut changed = Vec::new();
         for f in wanted {
+            let fresh = !self.frames.contains_key(&f.id);
             let e = self.frames.entry(f.id.clone()).or_default();
+            if fresh || e.site != f.site {
+                changed.push(f.id.clone());
+            }
             e.site = f.site.clone();
             e.user_ports = f.user_ports;
             e.casters = f.casters;
         }
-        gone
+        Hosted { gone, changed }
     }
 
     /// The caster's own check-in for a frame of ours (`SITE,FRAME,CHECKIN,…`):
@@ -305,7 +320,12 @@ mod tests {
     #[test]
     fn hosting_follows_the_roster() {
         let mut s = sim(false);
-        assert_eq!(s.host(&[]), vec!["dante-01".to_string()]);
+        let info = FrameInfo { id: "dante-01".into(), protocol: "dante".into(), site: "HQ".into(), user_ports: 56, casters: 8 };
+        assert!(s.host(std::slice::from_ref(&info)).changed.is_empty(), "the same roster changes no SimFrame");
+        let moved = FrameInfo { site: "Annex".into(), ..info.clone() };
+        assert_eq!(s.host(&[moved]).changed, vec!["dante-01".to_string()]);
+        assert_eq!(s.host(&[]).gone, vec!["dante-01".to_string()]);
         assert!(s.frames.is_empty());
+        assert_eq!(s.host(&[info]).changed, vec!["dante-01".to_string()], "a new frame is said");
     }
 }

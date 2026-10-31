@@ -16,7 +16,7 @@
 //!         trunk/incoming/state                         retained   `unavailable` = the caster's will: host nothing
 //!         trunk_sim/{protocol}/Frame/{frame}/line      —          the MQTT twin of a Ward-Beck line
 //!         trunk/Site/{slug}                            retained   where a site is, for the voices
-//! said    trunk_sim/{protocol}/Frame/{frame}/state     retained   SimFrame (contracts/TRUNK.md)
+//! said    trunk_sim/{protocol}/Frame/{frame}/state     retained   SimFrame (contracts/TRUNK.md), ≤ 1/s per frame
 //!         trunk_sim/{protocol}/Frame/{frame}/ack       —          the applied line
 //!         trunk_sim/{protocol}/Frame/{frame}/reject    —          reason|line
 //!         trunk_sim/Device/{protocol}/{field}          —          the protocol as a device (panel, presence)
@@ -56,6 +56,7 @@ pub struct Settings {
     pub validate: Duration,
     pub double_validate: bool,
     pub restate: Duration,
+    pub state_coalesce: Duration,
     pub voice: bool,
     pub voice_settings: voice::VoiceSettings,
 }
@@ -112,6 +113,7 @@ impl Settings {
             validate: Duration::from_millis(num("validate_ms")?),
             double_validate: flag("double_validate")?,
             restate: Duration::from_secs(num("restate_s")?),
+            state_coalesce: Duration::from_millis(num("state_coalesce_ms")?),
             voice: flag("voice")?,
             voice_settings: voice::VoiceSettings {
                 faults: frac("voice_faults")?,
@@ -130,8 +132,8 @@ impl Settings {
         if s.voice_settings.synth_parallel == 0 {
             return Err("voice_synth_parallel must be above 0".into());
         }
-        if s.checkin.is_zero() || s.restate.is_zero() || s.validate.is_zero() {
-            return Err("checkin_s, restate_s and validate_ms must be above 0".into());
+        if s.checkin.is_zero() || s.restate.is_zero() || s.validate.is_zero() || s.state_coalesce.is_zero() {
+            return Err("checkin_s, restate_s, validate_ms and state_coalesce_ms must be above 0".into());
         }
         if !s.caster.contains(':') {
             return Err(format!("caster = {} is not host:port", s.caster));
@@ -168,7 +170,7 @@ impl Settings {
     }
 }
 
-const KEYS: [&str; 12] = [
+const KEYS: [&str; 13] = [
     "protocols",
     "max_frames",
     "caster",
@@ -176,6 +178,7 @@ const KEYS: [&str; 12] = [
     "validate_ms",
     "double_validate",
     "restate_s",
+    "state_coalesce_ms",
     "voice",
     "voice_faults",
     "voice_pace",
@@ -311,8 +314,9 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                             v.set_site(slug, &p.payload);
                         } else if let Some(id) = frame_of_topic(&p.topic) {
                             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                            s.roster.set(&id, parse_frame(&p.payload));
-                            reconcile(&mut s, &settings, &client, &host);
+                            if s.roster.set(&id, parse_frame(&p.payload)) {
+                                reconcile(&mut s, &settings, &client, &host);
+                            }
                         } else if p.topic == caster_state {
                             let up = String::from_utf8_lossy(&p.payload).trim() != "unavailable";
                             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -373,6 +377,7 @@ mod tests {
         assert_eq!(s.protocols, Wanted::All);
         assert_eq!(s.caster, "127.0.0.1:7879");
         assert_eq!(s.validate, Duration::from_millis(3000));
+        assert_eq!(s.state_coalesce, Duration::from_millis(1000));
         assert!(s.double_validate);
         assert_eq!(s.voice_settings.gap, Duration::from_millis(600));
         assert!((s.voice_settings.faults - 0.05).abs() < 1e-9);

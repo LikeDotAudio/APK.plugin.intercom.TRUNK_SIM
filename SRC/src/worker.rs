@@ -18,6 +18,7 @@ use apk_plugin_runner::presence;
 use apkaudio_contracts::device_publish::Sighting;
 use apkaudio_contracts::trunk::{self, Line};
 use rumqttc::{Client, QoS};
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -39,6 +40,47 @@ struct Link {
     writer: TcpStream,
     reader: BufReader<TcpStream>,
     partial: String,
+}
+
+/// SimFrame state as a COALESCED restate (ROAD-3457). A frame's retained
+/// `…/Frame/{frame}/state` used to be published once per applied line (and
+/// every frame of a protocol on each re-host): ≈3,500 documents a second with
+/// the fader at 60×. Now a change only marks the frame dirty, and a tick every
+/// `state_coalesce_ms` publishes each dirty frame once, with its latest state.
+/// The dirty mark stays until it is flushed, so the final state is never lost:
+/// it goes out at the next tick. Topic and payload are unchanged.
+#[derive(Debug)]
+pub struct Restate {
+    dirty: BTreeSet<String>,
+    every: Duration,
+    last: Instant,
+}
+
+impl Restate {
+    pub fn new(every: Duration, now: Instant) -> Self {
+        Restate { dirty: BTreeSet::new(), every, last: now }
+    }
+
+    /// This frame's SimFrame changed.
+    pub fn mark(&mut self, frame: &str) {
+        if !self.dirty.contains(frame) {
+            self.dirty.insert(frame.to_string());
+        }
+    }
+
+    /// The frame is no longer hosted: nothing to restate.
+    pub fn forget(&mut self, frame: &str) {
+        self.dirty.remove(frame);
+    }
+
+    /// At the tick, the frames to publish now (each once); before it, none.
+    pub fn due(&mut self, now: Instant) -> Vec<String> {
+        if now.saturating_duration_since(self.last) < self.every {
+            return Vec::new();
+        }
+        self.last = now;
+        std::mem::take(&mut self.dirty).into_iter().collect()
+    }
 }
 
 /// The presence protocol is the token. Since contracts 0.5.0 (ROAD-3453)
@@ -70,6 +112,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
     let mut backoff = Duration::from_secs(1);
     let mut last_checkin = Instant::now();
     let mut last_restate = Instant::now() - settings.restate;
+    let mut restate = Restate::new(settings.state_coalesce, Instant::now());
     let caster = settings.caster.clone();
     println!("🎛️  [{TOKEN}] {protocol}: simulator started, caster {caster}");
 
@@ -94,7 +137,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                         link = Some(l);
                         last_checkin = Instant::now();
                         for id in &ids {
-                            publish_state(&client, &sim, id);
+                            restate.mark(id);
                         }
                     }
                 }
@@ -124,7 +167,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                             Ok(line) if line.is_checkin() => sim.adopt_checkin(&line),
                             Ok(line) => {
                                 let out = sim.receive(&line, Path::Tcp);
-                                if handle(&client, &mut sim, &line, out, Some(&mut l.writer), voice.as_ref()).is_err() {
+                                if handle(&client, &mut sim, &mut restate, &line, out, Some(&mut l.writer), voice.as_ref()).is_err() {
                                     lost = true;
                                     break;
                                 }
@@ -164,11 +207,14 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                     if frames.is_empty() {
                         break 'run;
                     }
-                    for gone in sim.host(&frames) {
-                        erase_state(&client, &protocol, &gone);
+                    let hosted = sim.host(&frames);
+                    for gone in &hosted.gone {
+                        restate.forget(gone);
+                        erase_state(&client, &protocol, gone);
                     }
-                    for f in &frames {
-                        publish_state(&client, &sim, &f.id);
+                    // Only a new frame, or one whose site moved, has a different SimFrame.
+                    for id in &hosted.changed {
+                        restate.mark(id);
                     }
                     if let Some(v) = &voice {
                         let ids: Vec<(String, String)> = sim.frames.iter().map(|(id, f)| (id.clone(), f.site.clone())).collect();
@@ -178,7 +224,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                 Ok(Msg::Mqtt(line)) => {
                     let out = sim.receive(&line, Path::Mqtt);
                     let writer = link.as_mut().map(|l| &mut l.writer);
-                    if handle(&client, &mut sim, &line, out, writer, voice.as_ref()).is_err() {
+                    if handle(&client, &mut sim, &mut restate, &line, out, writer, voice.as_ref()).is_err() {
                         link = None;
                     }
                 }
@@ -196,7 +242,12 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
             if let Ok((t, r)) = trunk::reject_topic(&protocol, &frame) {
                 let _ = client.try_publish(t, QoS::AtLeastOnce, r, payload);
             }
-            publish_state(&client, &sim, &frame);
+            restate.mark(&frame);
+        }
+
+        // ── the coalesced SimFrame restate (ROAD-3457) ───────────────────
+        for id in restate.due(Instant::now()) {
+            publish_state(&client, &sim, &id);
         }
 
         // ── the periodic check-in, as frame-sim ──────────────────────────
@@ -212,7 +263,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                     link = None;
                 } else {
                     for id in &ids {
-                        publish_state(&client, &sim, id);
+                        restate.mark(id);
                     }
                 }
             }
@@ -262,7 +313,7 @@ fn send(writer: &mut TcpStream, lines: &[Line]) -> std::io::Result<()> {
 
 /// What an outcome says: an applied line is echoed on TCP (speaking as a
 /// crosspoint) and acked on `…/ack`; a refused one is reported on `…/reject`.
-fn handle(client: &Client, sim: &mut ProtocolSim, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
+fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, line: &Line, out: Outcome, writer: Option<&mut TcpStream>, voice: Option<&Voice>) -> std::io::Result<()> {
     let protocol = sim.protocol.clone();
     match out {
         Outcome::Applied { frame } => {
@@ -272,13 +323,13 @@ fn handle(client: &Client, sim: &mut ProtocolSim, line: &Line, out: Outcome, wri
             if let Ok((t, r)) = trunk::ack_topic(&protocol, &frame) {
                 let _ = client.try_publish(t, QoS::AtLeastOnce, r, line.render());
             }
-            publish_state(client, sim, &frame);
+            restate.mark(&frame);
         }
         Outcome::Refused { frame, reason } => {
             if let Ok((t, r)) = trunk::reject_topic(&protocol, &frame) {
                 let _ = client.try_publish(t, QoS::AtLeastOnce, r, trunk::render_reject(&reason, &line.render()));
             }
-            publish_state(client, sim, &frame);
+            restate.mark(&frame);
         }
         // An end-to-end line through a frame of ours: its voice starts (CLOSE)
         // or stops (OPEN) saying the connection.
@@ -315,5 +366,54 @@ mod tests {
             assert!(apkaudio_contracts::topics::discovery(PRESENCE_PROTOCOL, &id).is_ok());
         }
         assert!(device_prefix("dante").unwrap().ends_with("/trunk_sim/Device/dante"));
+    }
+
+    /// ROAD-3457: N lines applied inside one window are ONE state publish
+    /// carrying the latest state; a change after the window is a second.
+    #[test]
+    fn simframe_state_is_coalesced_to_one_publish_a_window() {
+        use crate::roster::FrameInfo;
+        let mut sim = ProtocolSim::new("dante", Duration::from_secs(3), false);
+        sim.host(&[FrameInfo { id: "dante-01".into(), protocol: "dante".into(), site: "HQ".into(), user_ports: 56, casters: 8 }]);
+        let t0 = Instant::now();
+        let mut restate = Restate::new(Duration::from_secs(1), t0);
+        let mut published: Vec<serde_json::Value> = Vec::new();
+        let tick = |restate: &mut Restate, sim: &ProtocolSim, at: Duration, out: &mut Vec<serde_json::Value>| {
+            for id in restate.due(t0 + at) {
+                out.push(sim.state_doc(&id).unwrap());
+            }
+        };
+        // 100 lines across the first 900 ms (alternating CLOSE / OPEN, ending closed).
+        let close = Line::parse("HQ,dante-01,U00,Andrey,CLOSE,Sam,U05,dante-01,HQ").unwrap();
+        for n in 0..100u64 {
+            let l = if n % 2 == 0 { close.clone() } else { close.flipped() };
+            if let Outcome::Applied { frame } = sim.receive(&l, Path::Tcp) {
+                restate.mark(&frame);
+            }
+            tick(&mut restate, &sim, Duration::from_millis(n * 9), &mut published);
+        }
+        assert!(published.is_empty(), "nothing before the window closes");
+        let last = close.clone();
+        sim.receive(&last, Path::Tcp);
+        restate.mark("dante-01");
+        tick(&mut restate, &sim, Duration::from_millis(1000), &mut published);
+        assert_eq!(published.len(), 1, "one publish for 101 applied lines");
+        assert_eq!(published[0]["applied"], 101, "the latest state wins");
+        assert_eq!(published[0]["closed"].as_array().unwrap().len(), 1);
+        tick(&mut restate, &sim, Duration::from_millis(2500), &mut published);
+        assert_eq!(published.len(), 1, "nothing dirty, nothing said");
+        // A change after the window: a second publish, at the next tick.
+        sim.receive(&close.flipped(), Path::Tcp);
+        restate.mark("dante-01");
+        tick(&mut restate, &sim, Duration::from_millis(2600), &mut published);
+        assert_eq!(published.len(), 1, "the tick at 2.5 s opened a new window");
+        tick(&mut restate, &sim, Duration::from_millis(3500), &mut published);
+        assert_eq!(published.len(), 2);
+        assert_eq!(published[1]["applied"], 102);
+        assert!(published[1]["closed"].as_array().unwrap().is_empty(), "the final state is not lost");
+        // A frame that left the roster is not restated.
+        restate.mark("dante-01");
+        restate.forget("dante-01");
+        assert!(restate.due(t0 + Duration::from_secs(10)).is_empty());
     }
 }

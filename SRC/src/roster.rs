@@ -86,15 +86,14 @@ pub struct Roster {
 }
 
 impl Roster {
-    /// The caster said (or erased, with `None`) one frame.
-    pub fn set(&mut self, id: &str, info: Option<FrameInfo>) {
+    /// The caster said (or erased, with `None`) one frame. True when what a
+    /// simulator needs changed: the caster rewrites a frame's document on every
+    /// connection through it (live ports, last connection), and a rewrite that
+    /// leaves protocol, site and ports alone must not re-host (ROAD-3457).
+    pub fn set(&mut self, id: &str, info: Option<FrameInfo>) -> bool {
         match info {
-            Some(f) => {
-                self.frames.insert(id.to_string(), f);
-            }
-            None => {
-                self.frames.remove(id);
-            }
+            Some(f) => self.frames.insert(id.to_string(), f.clone()).as_ref() != Some(&f),
+            None => self.frames.remove(id).is_some(),
         }
     }
 
@@ -137,6 +136,18 @@ mod tests {
         // The caster erasing a frame (zero-length retained) takes it away.
         r.set("sip-01", None);
         assert!(!r.hosted(&Wanted::All, 0).contains_key("sip"));
+    }
+
+    #[test]
+    fn a_rewrite_that_changes_nothing_a_sim_needs_is_not_a_change() {
+        let mut r = Roster::default();
+        assert!(r.set("dante-01", parse_frame(&doc("dante-01", "dante"))), "a new frame");
+        assert!(!r.set("dante-01", parse_frame(&doc("dante-01", "dante"))), "the same frame again");
+        let busier = String::from_utf8(doc("dante-01", "dante")).unwrap().replace(r#""casters":8"#, r#""casters":8,"live_ports":{"U00":"Sam"}"#);
+        assert!(!r.set("dante-01", parse_frame(busier.as_bytes())), "live ports are not the roster's business");
+        let moved = String::from_utf8(doc("dante-01", "dante")).unwrap().replace("HQ", "Annex");
+        assert!(r.set("dante-01", parse_frame(moved.as_bytes())), "a moved frame");
+        assert!(r.set("dante-01", None) && !r.set("dante-01", None), "erased once");
     }
 
     #[test]
