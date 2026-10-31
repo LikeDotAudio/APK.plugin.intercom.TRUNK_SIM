@@ -201,7 +201,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
         .capacity(1024)
         .connect();
 
-    let frame_filter = apkaudio_contracts::trunk::frame_topic("+").map(|(t, _)| t).unwrap_or_default();
+    let frame_filter = roster::frame_filter();
     let line_filter = format!("{}/+/Frame/+/line", apkaudio_contracts::topics::protocols(TOKEN, &[]).unwrap_or_default());
     let caster_state = apkaudio_contracts::baremetal_io::module_incoming(apkaudio_contracts::trunk::TOKEN, "state")
         .map(|(t, _)| t)

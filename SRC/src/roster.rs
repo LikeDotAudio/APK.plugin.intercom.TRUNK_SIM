@@ -30,6 +30,12 @@ pub fn frame_of_topic(topic: &str) -> Option<String> {
     (!id.is_empty() && !id.contains('/')).then(|| id.to_string())
 }
 
+/// `…/trunk/Device/Frame/+` — every frame document the caster retains.
+pub fn frame_filter() -> String {
+    let (one, _) = apkaudio_contracts::trunk::frame_topic("x").expect("a literal frame id is a segment");
+    format!("{}+", one.strip_suffix('x').unwrap_or(&one))
+}
+
 /// One Frame document. `None` for a document that does not name what a
 /// simulator needs (id, protocol, site, a positive port count).
 pub fn parse_frame(payload: &[u8]) -> Option<FrameInfo> {
@@ -147,6 +153,7 @@ mod tests {
         assert!(retained);
         assert_eq!(frame_of_topic(&t).as_deref(), Some("dante-01"));
         assert_eq!(frame_of_topic(&format!("{t}/x")), None);
+        assert_eq!(frame_filter(), t.replace("dante-01", "+"));
         assert!(Wanted::parse(" , ").is_err());
     }
 }

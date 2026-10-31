@@ -12,6 +12,7 @@ use crate::roster::FrameInfo;
 use crate::sim::{Outcome, ProtocolSim};
 use crate::validate::Path;
 use crate::{Settings, TOKEN};
+
 use apk_plugin_runner::presence;
 use apkaudio_contracts::device_publish::Sighting;
 use apkaudio_contracts::trunk::{self, Line};
@@ -39,9 +40,14 @@ struct Link {
     partial: String,
 }
 
+/// The presence protocol: `trunksim`, not the token. `topics::is_device_id`
+/// takes only `[a-z0-9]` before the colon, so `trunk_sim:<protocol>` is refused
+/// and nothing would be tracked. A contract gap, noted in the README.
+pub const PRESENCE_PROTOCOL: &str = "trunksim";
+
 /// The presence sighting for one protocol: its id is the protocol.
 pub fn sighting(protocol: &str) -> Sighting {
-    Sighting::new(TOKEN, protocol)
+    Sighting::new(PRESENCE_PROTOCOL, protocol)
         .class("Trunk-Caster frame simulator")
         .made_by("Trunk-Caster", "frame-sim")
         .notes("one protocol's simulated frames, speaking Ward-Beck lines to the caster")
@@ -276,5 +282,20 @@ fn publish_state(client: &Client, sim: &ProtocolSim, frame: &str) {
 fn erase_state(client: &Client, protocol: &str, frame: &str) {
     if let Ok((t, _)) = trunk::sim_frame_topic(protocol, frame) {
         let _ = client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_protocol_is_a_device_presence_can_track() {
+        for p in ["dante", "2-wire", "smpte-2110"] {
+            let id = sighting(p).device_id();
+            assert!(apkaudio_contracts::topics::is_device_id(&id), "{id}");
+            assert!(apkaudio_contracts::topics::discovery(PRESENCE_PROTOCOL, &id).is_ok());
+        }
+        assert!(device_prefix("dante").unwrap().ends_with("/trunk_sim/Device/dante"));
     }
 }

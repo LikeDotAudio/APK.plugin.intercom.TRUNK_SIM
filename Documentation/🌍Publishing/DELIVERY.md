@@ -6,7 +6,7 @@
 |---|---|
 | **Image** | `apk-plugins:local`, built once for every plugin by `PODS/POD.THICK/DISCOVERY.Engine/Docker/Dockerfile` (target `plugins`) |
 | **Binary** | `/usr/local/bin/apk-trunk_sim` |
-| **Started by** | the engine's `Docker/docker-compose.yml` `include:` list, profile `intercom` |
+| **Started by** | the engine's `Docker/docker-compose.yml` `include:` list, profile `intercom`; `raise = compose` — up while its stack is, the engine does not supervise it |
 | **Repository** | its own (private) GitHub repository, a submodule at `PODS/POD.THICK/PLUGINS/PLUGIN.TRUNK_SIM` |
 | **CI** | every push: `LikeDotAudio/APK.plugin.SDK` `plugin-ci.yml` — `cargo test` and `clippy` on `SRC/` alone, the api-shape check, `docker compose config` |
 
