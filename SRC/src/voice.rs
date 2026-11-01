@@ -309,7 +309,7 @@ impl Voice {
             let topic = wire::topic(protocol, frame, cut);
             if let Some(client) = &self.client
                 && !topic.is_empty()
-                && client.try_publish(topic, QoS::AtMostOnce, false, payload.clone()).is_ok()
+                && apk_plugin_runner::loopback::published(client.try_publish(topic, QoS::AtMostOnce, false, payload.clone()).is_ok())
             {
                 stats.chunks.fetch_add(1, Ordering::Relaxed);
                 stats.bytes.fetch_add(payload.len() as u64, Ordering::Relaxed);

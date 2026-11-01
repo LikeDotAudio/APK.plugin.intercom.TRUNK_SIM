@@ -4,4 +4,4 @@
 //! (`Plugin-TRUNK_SIM`, ROAD-3440): a simulator per protocol the caster has
 //! frames of, each a device with its own panel (`panels = [trunk_sim]`).
 
-apk_plugin_runner::main!(token = "trunk_sim", lib = apkaudio_trunk_sim, run = [run_trunk_sim_agent], panels = [trunk_sim]);
+apk_plugin_runner::main!(token = "trunk_sim", lib = apkaudio_trunk_sim, run = [run_trunk_sim_agent], panels = [trunk_sim], manifest = "agent.toml");

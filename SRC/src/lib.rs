@@ -297,6 +297,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
         Ok(s) => s,
         Err(why) => {
             eprintln!("🛑 [{TOKEN}] {why}");
+            apk_plugin_runner::loopback::fatal(format!("config.ini: {why}"));
             return;
         }
     };
@@ -383,6 +384,10 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                                 .filter(|(_, _, leaf)| leaf == "line")
                                 .map(|(protocol, frame, _)| (protocol, frame, twins(&p.payload))),
                         } {
+                            // TRAFFIC, counted for the loopback telemetry
+                            // (ROAD-3478): the bus is the trunk's wire, and this
+                            // is one batch of the caster's lines, refused or not.
+                            apk_plugin_runner::loopback::packet_received();
                             let lines = match lines {
                                 Ok(lines) => lines,
                                 Err(why) => {
@@ -419,7 +424,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
             };
             if let Ok(entries) = report.and_then(|r| r.publications()) {
                 for (topic, payload, retain) in entries {
-                    let _ = client.try_publish(topic, QoS::AtLeastOnce, retain, payload);
+                    apk_plugin_runner::loopback::published(client.try_publish(topic, QoS::AtLeastOnce, retain, payload).is_ok());
                 }
                 said = d;
             }
@@ -431,6 +436,18 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The manifest the binary compiles in parses, declares the loopback port
+    /// and lists every key of config.ini's [trunk_sim] as read (ROAD-3478).
+    #[test]
+    fn the_compiled_in_manifest_parses_and_reads_every_config_key() {
+        let manifest = apkaudio_contracts::embedded_manifest!().expect("agent.toml parses");
+        assert_eq!(manifest.name, "trunk_sim");
+        assert_eq!(manifest.telemetry_port, 8221);
+        let config = apk_plugin_runner::ini_to_json(include_str!("../config.ini"));
+        let keys: Vec<&str> = config["trunk_sim"].as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(manifest.unread_config_keys(keys), Some(0), "a [trunk_sim] key nothing reads");
+    }
 
     #[test]
     fn the_compiled_in_config_parses() {

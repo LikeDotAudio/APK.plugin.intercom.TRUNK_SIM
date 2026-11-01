@@ -171,6 +171,10 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                         if text.is_empty() {
                             continue;
                         }
+                        // TRAFFIC, counted for the loopback telemetry
+                        // (ROAD-3478): one line the caster sent down the
+                        // Ward-Beck port, parseable or not.
+                        apk_plugin_runner::loopback::packet_received();
                         match Line::parse(text) {
                             Ok(line) if line.is_checkin() => sim.adopt_checkin(&line),
                             Ok(line) => {
@@ -262,7 +266,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
 
         for (frame, payload) in sim.expire() {
             if let Ok((t, r)) = trunk::reject_topic(&protocol, &frame) {
-                let _ = client.try_publish(t, QoS::AtLeastOnce, r, payload);
+                apk_plugin_runner::loopback::published(client.try_publish(t, QoS::AtLeastOnce, r, payload).is_ok());
             }
             restate.mark(&frame);
         }
@@ -302,7 +306,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
             let status = if link.is_some() { "connected" } else { "connecting" };
             if let Some(prefix) = device_prefix(&protocol) {
                 for (field, value) in sim.device_fields(status, &caster) {
-                    let _ = client.try_publish(format!("{prefix}/{field}"), QoS::AtMostOnce, false, value);
+                    apk_plugin_runner::loopback::published(client.try_publish(format!("{prefix}/{field}"), QoS::AtMostOnce, false, value).is_ok());
                 }
                 presence::seen(&sighting(&protocol), Some(&prefix));
             }
@@ -364,7 +368,7 @@ fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, acks: &
         }
         Outcome::Refused { frame, reason } => {
             if let Ok((t, r)) = trunk::reject_topic(&protocol, &frame) {
-                let _ = client.try_publish(t, QoS::AtLeastOnce, r, trunk::render_reject(&reason, &line.render()));
+                apk_plugin_runner::loopback::published(client.try_publish(t, QoS::AtLeastOnce, r, trunk::render_reject(&reason, &line.render())).is_ok());
             }
             restate.mark(&frame);
         }
@@ -384,7 +388,7 @@ fn handle(client: &Client, sim: &mut ProtocolSim, restate: &mut Restate, acks: &
 /// `{"acks": {"<frame>": [...]}}`.
 fn publish_acks(client: &Client, topic: String, batch: Vec<(String, String)>) {
     if !batch.is_empty() {
-        let _ = client.try_publish(topic, QoS::AtLeastOnce, false, trunk::render_protocol_ack_batch(&trunk::by_frame(batch)));
+        apk_plugin_runner::loopback::published(client.try_publish(topic, QoS::AtLeastOnce, false, trunk::render_protocol_ack_batch(&trunk::by_frame(batch))).is_ok());
     }
 }
 
@@ -396,19 +400,19 @@ pub fn protocol_state(sim: &ProtocolSim) -> Option<String> {
 
 fn publish_state(client: &Client, sim: &ProtocolSim) {
     let (Some(doc), Ok((t, r))) = (protocol_state(sim), trunk::protocol_state_topic(&sim.protocol)) else { return };
-    let _ = client.try_publish(t, QoS::AtLeastOnce, r, doc);
+    apk_plugin_runner::loopback::published(client.try_publish(t, QoS::AtLeastOnce, r, doc).is_ok());
 }
 
 fn erase_protocol_state(client: &Client, protocol: &str) {
     if let Ok((t, _)) = trunk::protocol_state_topic(protocol) {
-        let _ = client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new());
+        apk_plugin_runner::loopback::published(client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new()).is_ok());
     }
 }
 
 /// Erase a frame's 0.6.0 `…/Frame/{frame}/state` (read for one release; never written now).
 fn erase_state(client: &Client, protocol: &str, frame: &str) {
     if let Ok((t, _)) = trunk::sim_frame_topic(protocol, frame) {
-        let _ = client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new());
+        apk_plugin_runner::loopback::published(client.try_publish(t, QoS::AtLeastOnce, true, Vec::<u8>::new()).is_ok());
     }
 }
 
