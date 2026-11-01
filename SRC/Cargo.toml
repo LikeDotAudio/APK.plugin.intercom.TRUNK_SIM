@@ -8,7 +8,7 @@
 # and its [patch] points every git name back at the local source.
 [package]
 name = "apkaudio-trunk_sim"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 
 [dependencies]
