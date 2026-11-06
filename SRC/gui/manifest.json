@@ -6,6 +6,9 @@
   "trunk_sim": {
     "tab": "9_TRUNK_SIM",
     "tree": "7_Device_Consoles",
-    "device_depth": 1
+    "device_depth": 1,
+    "bim": {
+      "part": "protocol/trunk-sim"
+    }
   }
 }
