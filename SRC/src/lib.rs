@@ -296,7 +296,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
     let settings = match Settings::load() {
         Ok(s) => s,
         Err(why) => {
-            eprintln!("🛑 [{TOKEN}] {why}");
+            apk_plugin_runner::elog!(error, "🛑 [{TOKEN}] {why}");
             apk_plugin_runner::loopback::fatal(format!("config.ini: {why}"));
             return;
         }
@@ -391,7 +391,7 @@ pub fn run_trunk_sim_agent(mqtt_host: &str, mqtt_port: u16) {
                             let lines = match lines {
                                 Ok(lines) => lines,
                                 Err(why) => {
-                                    eprintln!("⚠️  [{TOKEN}] {protocol}/{from}: line batch refused ({why})");
+                                    apk_plugin_runner::elog!(warn, "⚠️  [{TOKEN}] {protocol}/{from}: line batch refused ({why})");
                                     continue;
                                 }
                             };

@@ -150,7 +150,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                     }
                 }
                 Err(e) => {
-                    eprintln!("⚠️  [{TOKEN}] {protocol}: caster {caster} not reachable ({e}); retry in {backoff:?}");
+                    apk_plugin_runner::elog!(warn, "⚠️  [{TOKEN}] {protocol}: caster {caster} not reachable ({e}); retry in {backoff:?}");
                     next_try = Instant::now() + backoff;
                     backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
@@ -184,7 +184,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
                                     break;
                                 }
                             }
-                            Err(e) => eprintln!("⚠️  [{TOKEN}] {protocol}: bad line ignored ({e}): {text}"),
+                            Err(e) => apk_plugin_runner::elog!(warn, "⚠️  [{TOKEN}] {protocol}: bad line ignored ({e}): {text}"),
                         }
                     }
                     // A timeout can land mid-line: what was read stays in `partial`.
@@ -197,7 +197,7 @@ pub fn run(protocol: String, inbox: Receiver<Msg>, client: Client, settings: Set
             }
         }
         if lost {
-            eprintln!("⚠️  [{TOKEN}] {protocol}: caster session ended; reconnecting");
+            apk_plugin_runner::elog!(warn, "⚠️  [{TOKEN}] {protocol}: caster session ended; reconnecting");
             link = None;
             next_try = Instant::now() + backoff;
         }
