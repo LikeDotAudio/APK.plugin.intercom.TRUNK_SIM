@@ -13,8 +13,8 @@ edition = "2024"
 
 [dependencies]
 # The container entry point in src/bin/apk-trunk_sim.rs.
-apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.4" }
-apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.4" }
+apk-plugin-runner = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.5" }
+apkaudio-contracts = { git = "https://github.com/LikeDotAudio/APK.plugin.SDK", tag = "sdk-v2.5" }
 # 0.24, the runner's: a second rumqttc in the image is a second TLS stack.
 rumqttc = "0.24"
 serde = { version = "1", features = ["derive"] }
