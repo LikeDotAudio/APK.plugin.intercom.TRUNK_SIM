@@ -8,5 +8,6 @@ How to use it and how it is built.
 | Page | What |
 |---|---|
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Architecture of PLUGIN.TRUNK_SIM |
+| [INTERFACES.md](INTERFACES.md) | APK.plugin.intercom.TRUNK_SIM — interfaces and deployment |
 | [SMOKE.md](SMOKE.md) | Smoke test — PLUGIN.TRUNK_SIM |
 <!-- /wiki:index -->
