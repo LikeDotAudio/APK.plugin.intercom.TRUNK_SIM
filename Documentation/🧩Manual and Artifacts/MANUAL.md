@@ -58,7 +58,7 @@ The picture shows the shipped template with no simulator. The Touch Panel Builde
 
 ## Limits
 
-- The frames are simulated. They carry no real intercom audio.
+- The plugin simulates the frames. They carry no real intercom audio.
 - The voices need `espeak-ng`. Without it they are tones.
 
 *Part of APK.audio. MIT Licence.*
